@@ -153,6 +153,7 @@ class ApiClient {
     String? roomType,
     String budget = 'comfort',
     List<String> mustVisit = const [],
+    bool roundTrip = true,
   }) async {
     final data = await _request('POST', '/api/planner/generate', body: {
       'city': city,
@@ -163,6 +164,7 @@ class ApiClient {
       'tripMode': tripMode,
       'intercityVehicle': intercityVehicle,
       'description': description,
+      'roundTrip': roundTrip,
       'fromCity': fromCity,
       'adults': adults,
       'children': children,

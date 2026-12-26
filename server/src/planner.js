@@ -1271,8 +1271,9 @@ async function buildIntercityPrefix(fromCity, toCity, vehicle, warnings) {
     });
     line = morning[0] || pool[0];
   } else {
-    // 高德跨城班次接口需企业认证（10002）：按用户选定工具的典型速度估算时段，班次号待用户预订时填
-    const dur = Math.round((distKm / conf.speedKmh) * 60 + conf.prep);
+    // 高德跨城班次接口需企业认证（10002）：按用户选定工具的典型速度估算在途时长，班次号待用户预订时填
+    const buffer = vehicle === 'flight' ? 50 : 20;
+    const dur = Math.max(45, Math.round((distKm / conf.speedKmh) * 60 + buffer));
     const dep = vehicle === 'flight' ? 510 : 480;
     line = { kind: vehicle, no: '', dep: fmt(dep), arr: fmt(dep + dur), dur, price: null, depName: '', arrName: '' };
     warnings.push('跨城班次实时查询需要高德企业认证，已按你选的交通工具和典型时长生成建议时段，预订时选早班（到达后还能玩半天）');
@@ -1322,7 +1323,70 @@ async function buildIntercityPrefix(fromCity, toCity, vehicle, warnings) {
   warnings.push(
     `跨城交通建议：${conf.emoji} ${line.no ? line.no + ' ' : ''}${fromCity} ${line.dep} → ${toCity} ${line.arr}${line.price ? `（约¥${line.price}）` : ''}，第1天行程从到达后开始`
   );
-  return { depHub, arrHub, depMin, arrMin };
+  return { depHub, arrHub, depMin, arrMin, depPoi, arrPoi, distKm, dur: line.dur, conf };
+}
+
+async function buildIntercityReturn(prefix, fromCity, toCity, vehicle, lastDay, driveMode, warnings) {
+  if (!prefix || !lastDay) return null;
+  const conf = prefix.conf || VEHICLE_CONF[vehicle] || VEHICLE_CONF.highSpeedTrain;
+
+  // 若返程日末尾排了较晚的晚餐导致赶不上晚班机/高铁，移除该晚餐（可在机场/车站用餐）
+  while (lastDay.locations.length > 1) {
+    const tail = lastDay.locations[lastDay.locations.length - 1];
+    const tailLeave = parseHm(tail?.leaveTime) ?? 0;
+    if (tail?.mealFor === 'dinner' && tailLeave + conf.prep + 60 > 21 * 60 + 30) {
+      lastDay.locations.pop();
+    } else {
+      break;
+    }
+  }
+
+  const lastLoc = lastDay.locations.length ? lastDay.locations[lastDay.locations.length - 1] : null;
+
+  let toHubTravel = { minutes: 45, mode: driveMode ? 'drive' : 'taxi', km: 20 };
+  if (lastLoc && Number.isFinite(lastLoc.latitude) && Number.isFinite(lastLoc.longitude)) {
+    const seg = await segmentMinutes(
+      { lat: lastLoc.latitude, lng: lastLoc.longitude },
+      prefix.arrPoi,
+      toCity,
+      driveMode ? 'drive' : 'transit'
+    );
+    if (seg) toHubTravel = seg;
+  }
+
+  const lastLeaveMin = parseHm(lastLoc?.leaveTime) ?? 15 * 60;
+  const retHubArr = Math.max(lastLeaveMin + toHubTravel.minutes, 14 * 60 + 30);
+  const retDepMin = retHubArr + conf.prep;
+  const flightDur = prefix.dur || Math.max(45, Math.round((prefix.distKm / conf.speedKmh) * 60 + (vehicle === 'flight' ? 50 : 20)));
+  const retArrMin = retDepMin + flightDur;
+
+  // 返程出发枢纽（目的地机场/车站）：提前 prep 分钟抵达值机/候车
+  const retDepHub = toLocation(prefix.arrPoi, retHubArr, conf.prep, null, {});
+  retDepHub.transport = {
+    type: driveMode ? 'drive' : 'taxi',
+    scope: 'intraCity',
+    durationMinutes: toHubTravel.minutes,
+    distanceKm: toHubTravel.km ?? null,
+    departureTime: fmt(lastLeaveMin),
+    arrivalTime: fmt(retHubArr),
+  };
+
+  // 返程到达枢纽（回到出发城市机场/车站）
+  const retArrHub = toLocation(prefix.depPoi, retArrMin, 30, null, {});
+  retArrHub.transport = {
+    type: vehicle,
+    scope: 'intercity',
+    flightNumber: null,
+    departureTime: fmt(retDepMin),
+    arrivalTime: fmt(retArrMin),
+    durationMinutes: flightDur,
+    price: null,
+  };
+
+  warnings.push(
+    `返程跨城建议：${conf.emoji} ${toCity} ${fmt(retDepMin)} → ${fromCity} ${fmt(retArrMin)}（建议提前 ${conf.prep} 分钟到达${prefix.arrPoi.name}）`
+  );
+  return { retDepHub, retArrHub };
 }
 
 // ---------- 每晚酒店（评分 + 价格档过滤） ----------
@@ -1683,13 +1747,24 @@ export async function generateTrip(input) {
     throw e;
   }
 
-  // 必去点
+  // 必去点（拉取前 6 条并优先景区/乐园/度假区，避免把「迪士尼」误匹配到市区旗舰店）
   const mustList = [];
   for (const name of (Array.isArray(input.mustVisit) ? input.mustVisit.slice(0, 5) : [])) {
     const kw = String(name).trim();
     if (!kw) continue;
-    const pois = await queryPois(city, { keywords: kw }, 1);
-    const poi = pois.map(normalizePoi).find(Boolean);
+    const pois = await queryPois(city, { keywords: kw }, 6);
+    const normList = pois.map(normalizePoi).filter(Boolean);
+    normList.sort((a, b) => {
+      const score = (p) => {
+        let s = p.rating || 0;
+        if (/^11/.test(p.typecode || '')) s += 10;
+        if (/乐园|度假区|景区|风景|博物馆|公园|古镇|故宫|寺/.test(p.name || '')) s += 6;
+        if (/旗舰店|专卖店|商店|售票处|停车场|入口|出口|公交站|地铁站/.test(p.name || '')) s -= 12;
+        return s;
+      };
+      return score(b) - score(a);
+    });
+    const poi = normList[0];
     if (poi) {
       mustList.push(poi);
       candidates = candidates.filter((c) => c.id !== poi.id);
@@ -1722,7 +1797,8 @@ export async function generateTrip(input) {
   const driveMode = tripMode === 'pureDrive' || tripMode === 'transitPlusRental';
 
   // 跨城交通：用户选定工具类型，AI 只建议班次（决策#3修正：类型禁止自动推断）
-  const fromCity = String(input.fromCity || '').trim();
+  const fromCity = String(input.fromCity || input.originCity || '').trim();
+  const roundTrip = input.roundTrip !== false;
   const intercityVehicle = ['flight', 'highSpeedTrain', 'train', 'bus', 'ship'].includes(input.intercityVehicle)
     ? input.intercityVehicle
     : 'highSpeedTrain';
@@ -1754,6 +1830,10 @@ export async function generateTrip(input) {
       const remainH = Math.max(0.5, (20 * 60 - startClock) / 60);
       const cap1 = Math.max(1, Math.floor(remainH / 2.8));
       if (pts.length > cap1) pts = pts.slice(0, cap1);
+    } else if (isLastDay && prefix && roundTrip && days >= 2 && pts.length > 1) {
+      // 返程日预留下午去机场/车站与返程班次时间：优先保留必去点，至多安排1个常规景点
+      const mustPts = pts.filter((p) => p._must);
+      pts = mustPts.length ? mustPts.slice(0, 2) : pts.slice(0, 1);
     }
     dayResults.push(
       await buildDay(i, addDays(startDate, i), pts, { pace, city, warnings, tripMode, startClock, origin: prevHotel })
@@ -1801,6 +1881,14 @@ export async function generateTrip(input) {
   // 跨城段插入第1天头部：家→出发枢纽→班次→到达枢纽→市区
   if (prefix) {
     dayResults[0].locations = [prefix.depHub, prefix.arrHub, ...dayResults[0].locations];
+    // 往返模式：最后一天末尾追加返程跨城段（目的地枢纽 → 返程班次 → 回到出发城市枢纽）
+    if (roundTrip && dayResults.length > 0) {
+      const lastDay = dayResults[dayResults.length - 1];
+      const ret = await buildIntercityReturn(prefix, fromCity, city, intercityVehicle, lastDay, driveMode, warnings);
+      if (ret) {
+        lastDay.locations.push(ret.retDepHub, ret.retArrHub);
+      }
+    }
   }
 
   const totalPlaces = dayResults.reduce((s, d) => s + d.locations.filter((l) => l.type === 'attraction').length, 0);

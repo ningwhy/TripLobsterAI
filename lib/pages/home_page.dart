@@ -282,7 +282,7 @@ class _HomePageState extends State<HomePage> {
                         ),
                         SizedBox(height: 2),
                         Text(
-                          '行程 · 票务 · 天气攻略 · 团队相册一站搞定',
+                          '行程 · 票务 · 天气攻略 · 团队相册',
                           style: TextStyle(
                             fontSize: 11.5,
                             color: Color(0xFFE6E3FF),
