@@ -26,6 +26,7 @@ import '../widgets/timeline/members_bar.dart';
 import '../widgets/timeline/price_refresh_bar.dart';
 import '../widgets/timeline/preview_top_bar.dart';
 import '../widgets/timeline/timeline_row.dart';
+import '../widgets/timeline/transport_connector.dart';
 import 'trip_create_page.dart';
 import 'trip_members_page.dart';
 import 'trip_map_page.dart';
@@ -290,6 +291,7 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
               onInvite: _onInvite,
               onTap: _openMembers,
             ),
+            _buildTripMetaBar(),
             Container(
               color: PreviewColors.navy,
               padding: const EdgeInsets.fromLTRB(10, 2, 10, 8),
@@ -365,6 +367,15 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
     for (var k = 0; k < slots.length; k++) {
       final s = slots[k];
       final loc = s.location;
+      // 独立的「线」组件：在目标点之前显式呈现跨城大交通卡或同城转场胶囊，点击可直接编辑班次/交通方式
+      if (loc.transport != null) {
+        rows.add(
+          TransportConnector(
+            transport: loc.transport!,
+            onTap: () => _editTransportEdge(loc),
+          ),
+        );
+      }
       rows.add(
         TimelineRow(
           // ⛔ 不用 `% 1440` 后再显示：跨午夜时 1470 分钟要显示"次日 00:30"，
@@ -708,10 +719,6 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
   }
 
   Future<void> _removeLocation(Location loc) async {
-    final days = _days;
-    final i = _activeDayIndex;
-    if (i >= days.length) return;
-    final day = days[i];
     if (loc.fixed) {
       // 【裁 4】必去点保护由客户端维护
       ScaffoldMessenger.of(context).showSnackBar(
@@ -719,8 +726,19 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
       );
       return;
     }
-    final locations = List<Location>.from(day.locations)..removeWhere((l) => l.id == loc.id);
-    days[i] = TripDay(id: day.id, date: day.date, dayNumber: day.dayNumber, locations: locations);
+    final days = _days;
+    var removed = false;
+    for (var di = 0; di < days.length; di++) {
+      final list = List<Location>.from(days[di].locations);
+      final before = list.length;
+      list.removeWhere((l) => l.id == loc.id);
+      if (list.length != before) {
+        days[di] = TripDay(id: days[di].id, date: days[di].date, dayNumber: days[di].dayNumber, locations: list);
+        removed = true;
+        break;
+      }
+    }
+    if (!removed) return;
     _persistDays(days);
     await context.read<TripProvider>().updateTrip(widget.trip);
     if (!mounted) return;
@@ -1049,6 +1067,25 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
             ),
             ListTile(
               dense: true,
+              leading: const Icon(Icons.alt_route_rounded, color: PreviewColors.teal),
+              title: Text(loc.transport?.isIntercity == true ? '编辑跨城班次 / 航班号与起降时刻' : '编辑到达本站交通方式'),
+              onTap: () {
+                Navigator.pop(ctx);
+                _editTransportEdge(loc);
+              },
+            ),
+            if (_days.length > 1)
+              ListTile(
+                dense: true,
+                leading: const Icon(Icons.drive_file_move_outlined, color: PreviewColors.green2),
+                title: const Text('移到其他天'),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  _moveLocationToDay(loc);
+                },
+              ),
+            ListTile(
+              dense: true,
               leading: const Icon(Icons.timelapse_outlined, color: PreviewColors.green2),
               title: const Text('调整停留时长'),
               onTap: () {
@@ -1144,6 +1181,338 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
         const SnackBar(content: Text('未能打开链接，可复制地点名称到对应 App 搜索')),
       );
     }
+  }
+
+  // ---------------- 行程级点线元信息条 + 线编辑 + 跨天移动 ----------------
+
+  Widget _buildTripMetaBar() {
+    final t = widget.trip;
+    final modeText = switch (t.tripMode) {
+      TripMode.pureDrive => '🚗 纯自驾',
+      TripMode.pureTransit => '🚄 公共交通',
+      TripMode.transitPlusRental => '✈️+🚗 落地租车',
+    };
+    final partyText = t.children > 0 ? '${t.adults}大${t.children}小' : '${t.adults}成人';
+    final budgetText = switch (t.budget) {
+      'economy' => '经济档',
+      'luxury' => '高档',
+      _ => '舒适档',
+    };
+    final homeCity = t.homeLocation?.city?.trim();
+    final chips = <String>[
+      if (homeCity != null && homeCity.isNotEmpty) '🏠 $homeCity出发',
+      modeText,
+      '$partyText · ${t.rooms}间',
+      budgetText,
+    ];
+    return Container(
+      width: double.infinity,
+      color: PreviewColors.navy,
+      padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
+      child: Wrap(
+        spacing: 6,
+        runSpacing: 4,
+        children: chips
+            .map(
+              (c) => Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2.5),
+                decoration: BoxDecoration(
+                  color: Colors.white.withValues(alpha: 0.16),
+                  borderRadius: BorderRadius.circular(999),
+                ),
+                child: Text(
+                  c,
+                  style: const TextStyle(fontSize: 10.5, color: Colors.white, fontWeight: FontWeight.w600),
+                ),
+              ),
+            )
+            .toList(),
+      ),
+    );
+  }
+
+  Future<void> _editTransportEdge(Location loc) async {
+    final existing = loc.transport;
+    var scope = existing?.scope ??
+        (loc.type == LocationType.transport ? TransportScope.intercity : TransportScope.intraCity);
+    var type = existing?.type ??
+        (scope == TransportScope.intercity ? TransportType.flight : TransportType.taxi);
+    final noCtrl = TextEditingController(text: existing?.flightNumber ?? '');
+    final depCtrl = TextEditingController(text: existing?.departureTime ?? '');
+    final arrCtrl = TextEditingController(text: existing?.arrivalTime ?? '');
+    final durCtrl = TextEditingController(
+      text: (existing?.durationMinutes ?? loc.transportMinutes ?? 30).toString(),
+    );
+
+    final intercityTypes = const [
+      TransportType.flight,
+      TransportType.highSpeedTrain,
+      TransportType.train,
+      TransportType.bus,
+      TransportType.ship,
+    ];
+    final intraTypes = const [
+      TransportType.taxi,
+      TransportType.subway,
+      TransportType.transit,
+      TransportType.selfDrive,
+      TransportType.walk,
+    ];
+
+    final saved = await showModalBottomSheet<bool>(
+      context: context,
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setModalState) {
+          final isInter = scope == TransportScope.intercity;
+          final types = isInter ? intercityTypes : intraTypes;
+          if (!types.contains(type)) type = types.first;
+          return SafeArea(
+            child: Padding(
+              padding: EdgeInsets.fromLTRB(20, 16, 20, MediaQuery.of(ctx).viewInsets.bottom + 16),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    '编辑到达「${loc.name}」的交通线',
+                    style: const TextStyle(fontSize: 15.5, fontWeight: FontWeight.bold, color: PreviewColors.ink),
+                  ),
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      ChoiceChip(
+                        label: const Text('跨城大交通'),
+                        selected: isInter,
+                        selectedColor: PreviewColors.dateBarBg,
+                        onSelected: (_) => setModalState(() => scope = TransportScope.intercity),
+                      ),
+                      const SizedBox(width: 8),
+                      ChoiceChip(
+                        label: const Text('同城转场'),
+                        selected: !isInter,
+                        selectedColor: PreviewColors.dateBarBg,
+                        onSelected: (_) => setModalState(() => scope = TransportScope.intraCity),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 6,
+                    children: types.map((tp) {
+                      final tmp = Transport(type: tp, scope: scope);
+                      return ChoiceChip(
+                        label: Text(tmp.displayName, style: const TextStyle(fontSize: 12)),
+                        selected: type == tp,
+                        selectedColor: PreviewColors.dateBarBg,
+                        onSelected: (_) => setModalState(() => type = tp),
+                      );
+                    }).toList(),
+                  ),
+                  const SizedBox(height: 12),
+                  if (isInter) ...[
+                    TextField(
+                      controller: noCtrl,
+                      decoration: const InputDecoration(
+                        labelText: '航班号 / 车次（如 MU5104 / G12）',
+                        isDense: true,
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            controller: depCtrl,
+                            decoration: const InputDecoration(
+                              labelText: '出发时刻 (HH:mm)',
+                              hintText: '08:30',
+                              isDense: true,
+                              border: OutlineInputBorder(),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: TextField(
+                            controller: arrCtrl,
+                            decoration: const InputDecoration(
+                              labelText: '到达时刻 (HH:mm)',
+                              hintText: '10:40',
+                              isDense: true,
+                              border: OutlineInputBorder(),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ] else ...[
+                    TextField(
+                      controller: durCtrl,
+                      keyboardType: TextInputType.number,
+                      decoration: const InputDecoration(
+                        labelText: '预计耗时（分钟）',
+                        isDense: true,
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 14),
+                  SizedBox(
+                    width: double.infinity,
+                    child: ElevatedButton(
+                      onPressed: () => Navigator.pop(ctx, true),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: PreviewColors.teal,
+                        foregroundColor: Colors.white,
+                        padding: const EdgeInsets.symmetric(vertical: 13),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(999)),
+                      ),
+                      child: const Text('保存交通线并更新时刻', style: TextStyle(fontWeight: FontWeight.bold)),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+
+    final no = noCtrl.text.trim();
+    final dep = depCtrl.text.trim();
+    final arr = arrCtrl.text.trim();
+    final dur = int.tryParse(durCtrl.text.trim());
+    noCtrl.dispose();
+    depCtrl.dispose();
+    arrCtrl.dispose();
+    durCtrl.dispose();
+
+    if (saved != true || !mounted) return;
+
+    int? computedDur = dur;
+    if (scope == TransportScope.intercity) {
+      final dm = parseClockMinutes(dep);
+      final am = parseClockMinutes(arr);
+      if (dm != null && am != null) {
+        final diff = am >= dm ? am - dm : (am + 1440) - dm;
+        if (diff > 0) computedDur = diff;
+      }
+    }
+
+    final isLocked = scope == TransportScope.intercity && (no.isNotEmpty || (dep.isNotEmpty && arr.isNotEmpty));
+    loc.transport = Transport(
+      id: existing?.id,
+      type: type,
+      scope: scope,
+      flightNumber: no.isNotEmpty ? no : null,
+      departureTime: dep.isNotEmpty ? dep : existing?.departureTime,
+      arrivalTime: arr.isNotEmpty ? arr : existing?.arrivalTime,
+      durationMinutes: computedDur ?? existing?.durationMinutes,
+      distance: existing?.distance,
+      price: existing?.price,
+      isFixed: isLocked ? true : existing?.isFixed,
+      estimated: isLocked ? false : existing?.estimated,
+    );
+    if (computedDur != null) loc.transportMinutes = computedDur;
+    if (isLocked && arr.isNotEmpty) loc.arrivalTime = arr;
+
+    _persistDays(_days);
+    await context.read<TripProvider>().updateTrip(widget.trip);
+    if (!mounted) return;
+    setState(() {
+      _needsRecalc = true;
+      _anchor.markDirty();
+    });
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(isLocked ? '已锁定「${loc.name}」班次时刻' : '已更新到达「${loc.name}」的交通方式'),
+        action: SnackBarAction(label: '重算后续时刻', onPressed: _recalcSchedule),
+      ),
+    );
+  }
+
+  Future<void> _moveLocationToDay(Location loc) async {
+    final days = _days;
+    var fromDayIdx = -1;
+    for (var i = 0; i < days.length; i++) {
+      if (days[i].locations.any((l) => l.id == loc.id)) {
+        fromDayIdx = i;
+        break;
+      }
+    }
+    if (fromDayIdx < 0) return;
+
+    final targetIdx = await showModalBottomSheet<int>(
+      context: context,
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 16, 20, 6),
+              child: Text(
+                '将「${loc.name}」移动到哪一天？',
+                style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: PreviewColors.ink),
+              ),
+            ),
+            for (var i = 0; i < days.length; i++)
+              ListTile(
+                enabled: i != fromDayIdx,
+                leading: CircleAvatar(
+                  radius: 14,
+                  backgroundColor: i == fromDayIdx ? PreviewColors.line : PreviewColors.dateBarBg,
+                  child: Text(
+                    'D${days[i].dayNumber}',
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.bold,
+                      color: i == fromDayIdx ? PreviewColors.sub : PreviewColors.green2,
+                    ),
+                  ),
+                ),
+                title: Text('第 ${days[i].dayNumber} 天（${days[i].date.month}/${days[i].date.day}）'),
+                trailing: i == fromDayIdx ? const Text('当前天', style: TextStyle(fontSize: 11, color: PreviewColors.sub)) : null,
+                onTap: () => Navigator.pop(ctx, i),
+              ),
+            const SizedBox(height: 8),
+          ],
+        ),
+      ),
+    );
+
+    if (targetIdx == null || targetIdx == fromDayIdx || !mounted) return;
+    final fromList = List<Location>.from(days[fromDayIdx].locations)..removeWhere((l) => l.id == loc.id);
+    final toList = List<Location>.from(days[targetIdx].locations)..add(loc);
+    days[fromDayIdx] = TripDay(
+      id: days[fromDayIdx].id,
+      date: days[fromDayIdx].date,
+      dayNumber: days[fromDayIdx].dayNumber,
+      locations: fromList,
+    );
+    days[targetIdx] = TripDay(
+      id: days[targetIdx].id,
+      date: days[targetIdx].date,
+      dayNumber: days[targetIdx].dayNumber,
+      locations: toList,
+    );
+    _persistDays(days);
+    await context.read<TripProvider>().updateTrip(widget.trip);
+    if (!mounted) return;
+    setState(() {
+      _needsRecalc = true;
+      _anchor.markDirty();
+    });
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('已将「${loc.name}」移到第 ${days[targetIdx].dayNumber} 天'),
+        action: SnackBarAction(label: '重算时刻', onPressed: _recalcSchedule),
+      ),
+    );
   }
 
   // ---------------- 一站式工作台快捷条 & 动态重算 ----------------

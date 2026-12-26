@@ -119,10 +119,10 @@ class LocationCard extends StatelessWidget {
                   width: 26,
                   height: 26,
                   decoration: BoxDecoration(
-                    color: _iconBg(loc.type),
+                    color: _iconBg(loc),
                     borderRadius: BorderRadius.circular(8),
                   ),
-                  child: Icon(_icon(loc.type), size: 15, color: Colors.white),
+                  child: Icon(_icon(loc), size: 15, color: Colors.white),
                 ),
                 const SizedBox(width: 8),
                 Expanded(
@@ -461,18 +461,30 @@ class LocationCard extends StatelessWidget {
       (loc.voucherCode != null && loc.voucherCode!.trim().isNotEmpty) ||
       loc.photoIds.isNotEmpty;
 
-  static Color _iconBg(LocationType type) {
-    switch (type) {
+  static Color _iconBg(Location loc) {
+    if (loc.type == LocationType.transport) {
+      switch (loc.hubKind) {
+        case 'airport':
+          return const Color(0xFFFF6B7C);
+        case 'station':
+          return PreviewColors.teal;
+        case 'port':
+          return const Color(0xFF3B6AF6);
+        case 'rental':
+          return PreviewColors.orange;
+        default:
+          return const Color(0xFF8FA3AD);
+      }
+    }
+    switch (loc.type) {
       case LocationType.hotel:
-        return PreviewColors.orange;
+        return PreviewColors.green;
       case LocationType.restaurant:
-        return const Color(0xFFFA8A4F);
+        return PreviewColors.orange;
       case LocationType.attraction:
         return PreviewColors.blue;
       case LocationType.shopping:
-        return const Color(0xFFF5576C);
-      case LocationType.transport:
-        return const Color(0xFF8FA3AD);
+        return const Color(0xFFFF6B7C);
       case LocationType.home:
         return PreviewColors.green;
       default:
@@ -480,8 +492,22 @@ class LocationCard extends StatelessWidget {
     }
   }
 
-  static IconData _icon(LocationType type) {
-    switch (type) {
+  static IconData _icon(Location loc) {
+    if (loc.type == LocationType.transport) {
+      switch (loc.hubKind) {
+        case 'airport':
+          return Icons.flight_rounded;
+        case 'station':
+          return Icons.train_rounded;
+        case 'port':
+          return Icons.directions_boat_rounded;
+        case 'rental':
+          return Icons.car_rental_rounded;
+        default:
+          return Icons.directions_bus_rounded;
+      }
+    }
+    switch (loc.type) {
       case LocationType.hotel:
         return Icons.hotel_rounded;
       case LocationType.restaurant:
@@ -490,8 +516,6 @@ class LocationCard extends StatelessWidget {
         return Icons.attractions_rounded;
       case LocationType.shopping:
         return Icons.shopping_bag_rounded;
-      case LocationType.transport:
-        return Icons.directions_bus_rounded;
       case LocationType.home:
         return Icons.home_rounded;
       default:
