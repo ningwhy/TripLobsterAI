@@ -1201,7 +1201,11 @@ async function geocodeCity(name) {
     const g = d?.geocodes?.[0];
     if (g?.location && String(g.location).includes(',')) {
       const [lng, lat] = String(g.location).split(',').map(Number);
-      if (Number.isFinite(lng) && Number.isFinite(lat)) return { lng, lat };
+      const rawCity = typeof g.city === 'string' && g.city.trim()
+        ? g.city.trim()
+        : (typeof g.province === 'string' && /市$/.test(g.province.trim()) ? g.province.trim() : '');
+      const adminCity = rawCity ? rawCity.replace(/(市|地区|自治州)$/, '') : null;
+      if (Number.isFinite(lng) && Number.isFinite(lat)) return { lng, lat, adminCity };
     }
   } catch {}
   return null;
@@ -1604,7 +1608,7 @@ function toLocation(poi, arrival, stay, travel, extra = {}) {
     arrivalTime: Number.isFinite(arrival) ? fmt(arrival) : null,
     leaveTime: Number.isFinite(arrival) && Number.isFinite(stay) ? fmt(arrival + stay) : null,
     mealFor: extra.isMeal || null,
-    _must: extra.must || false,
+    _must: Boolean(extra.must || poi._must),
   };
 }
 

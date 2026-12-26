@@ -11,6 +11,9 @@ import { registerPlannerRoutes } from './planner.js';
 import { registerMultiCityRoutes } from './multiCity.js';
 import { registerCorridorRoutes } from './corridor.js';
 import { registerGeoRoutes } from './geo.js';
+import { registerBookingRoutes } from './booking.js';
+import { registerGuideRoutes } from './guide.js';
+import { registerGroupRoutes } from './group.js';
 
 loadEnv();
 
@@ -30,7 +33,7 @@ app.use((req, res, next) => {
   // 移动端原生不依赖CORS；仅便于本地调试
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
   if (req.method === 'OPTIONS') return res.sendStatus(204);
   next();
 });
@@ -48,6 +51,9 @@ registerPlannerRoutes(app, db);
 registerMultiCityRoutes(app);
 registerCorridorRoutes(app);
 registerGeoRoutes(app);
+registerBookingRoutes(app);
+registerGuideRoutes(app);
+registerGroupRoutes(app, db);
 
 // 统一错误处理
 app.use((err, req, res, next) => {

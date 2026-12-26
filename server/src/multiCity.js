@@ -112,7 +112,7 @@ async function llmSuggestCities({ origin, days, tripMode, interestLabels, desc, 
   try {
     const content = await llmChat(
       [
-        { role: 'system', content: '你是资深旅行规划师。根据出发地、总天数、出行方式、同行人员和偏好，推荐真实存在、适合该行程的中途停留或深度游玩城市（不要推荐出发地本身）。同行有老人小孩时优先亲子友好、车程友好的城市，避免高海拔/高强度目的地。输出JSON：{"cities":[{"name":"城市名","stayDays":2,"reason":"一句话理由"}]}。城市数2-6个，各城stayDays之和加上路途时间约等于总天数。' },
+        { role: 'system', content: '你是资深旅行规划师。根据出发地、总天数、出行方式、同行人员和偏好，推荐真实存在、适合该行程的中途停留或深度游玩城市（不要推荐出发地本身）。注意：name 必须是标准地级市或县级市行政区名（如填“湖州”而非“南浔古镇”，填“嘉兴”而非“乌镇”，具体古镇/景区写在 reason 里）。同行有老人小孩时优先亲子友好、车程友好的城市，避免高海拔/高强度目的地。输出JSON：{"cities":[{"name":"城市名","stayDays":2,"reason":"一句话理由"}]}。城市数2-6个，各城stayDays之和加上路途时间约等于总天数。' },
         { role: 'user', content: JSON.stringify({ origin, days, mode: modeText, interests: interestLabels, 出行人员: party, 预算档: budget, 用户描述: desc || '无' }) },
       ],
       { jsonMode: true, timeoutMs: 45000 }
@@ -339,7 +339,7 @@ export async function planCorridor(input) {
     }
     const g = await geocodeCity(c.name);
     if (!g) { warnings.push(`无法定位城市「${c.name}」，已跳过`); continue; }
-    cities.push({ ...c, lat: g.lat, lng: g.lng });
+    cities.push({ ...c, lat: g.lat, lng: g.lng, adminCity: g.adminCity || c.name });
   }
   if (!cities.length) { const e = new Error('所给城市均无法定位，请检查城市名'); e.status = 404; e.expose = true; throw e; }
 
@@ -398,18 +398,28 @@ export async function planCorridor(input) {
   }
   const returnLeg = roundTrip ? legs[legs.length - 1] : null;
 
-  // 必去点：逐城解析，落在找到它的城市
+  // 必去点：跨所有停留城择优匹配（优先景点类 + 名称精确/高口碑匹配，防止前序过路城同名海产店截胡真正的景区）
   const mustPois = [];
   for (const kw of (Array.isArray(input.mustVisit) ? input.mustVisit.slice(0, 5) : [])) {
     const name = String(kw).trim();
     if (!name) continue;
-    let placed = false;
-    for (let ci = 0; ci < order.length && !placed; ci++) {
-      const pois = await queryPois(order[ci].name, { keywords: name }, 1);
-      const poi = pois.map(normalizePoi).find(Boolean);
-      if (poi) { mustPois.push({ cityIdx: ci, poi }); placed = true; }
+    let bestMatch = null;
+    for (let ci = 0; ci < order.length; ci++) {
+      const pois = await queryPois(order[ci].adminCity || order[ci].name, { keywords: name }, 1);
+      for (const poi of pois.map(normalizePoi).filter(Boolean)) {
+        const isAttraction = /^(11|14|08|1902)/.test(String(poi.typecode || ''));
+        const exactName = poi.name === name || poi.name.startsWith(name);
+        const score = (isAttraction ? 100 : 0) + (exactName ? 40 : 0) + (poi.rating || 0) * 5;
+        if (!bestMatch || score > bestMatch.score) {
+          bestMatch = { cityIdx: ci, poi, score };
+        }
+      }
     }
-    if (!placed) warnings.push(`未找到必去点「${name}」，已忽略`);
+    if (bestMatch) {
+      mustPois.push({ cityIdx: bestMatch.cityIdx, poi: bestMatch.poi });
+    } else {
+      warnings.push(`未找到必去点「${name}」，已忽略`);
+    }
   }
 
   // S4+S5：逐城 → 逐天构建
@@ -420,9 +430,16 @@ export async function planCorridor(input) {
 
   for (let ci = 0; ci < order.length; ci++) {
     const city = order[ci];
+    const searchCity = city.adminCity || city.name;
     const nDays = cityDays[ci];
     const need = nDays * cap;
-    let candidates = await gatherCandidates(city.name, interestKeys, need);
+    let candidates = await gatherCandidates(searchCity, interestKeys, need);
+    // 若用户输入的是具体古镇/景区名（如“乌镇”归属“嘉兴”），自动将该景区纳入本城候选首位
+    if (city.adminCity && city.adminCity !== city.name) {
+      const spotPois = await queryPois(searchCity, { keywords: city.name }, 1);
+      const spot = spotPois.map(normalizePoi).find(Boolean);
+      if (spot && !candidates.some((c) => c.id === spot.id)) candidates.unshift(spot);
+    }
     for (const m of mustPois.filter((m) => m.cityIdx === ci)) {
       if (!candidates.some((c) => c.id === m.poi.id)) candidates.unshift(m.poi);
     }
@@ -433,6 +450,15 @@ export async function planCorridor(input) {
     const cityMusts = mustPois.filter((m) => m.cityIdx === ci).map((m) => m.poi);
     const selected = [...cityMusts, ...candidates.filter((c) => !mustIds.has(c.id))].slice(0, need);
     const groups = clusterByDay(selected, nDays, cap);
+    // 若该城包含全程最后一天，且返程 >7h 将导致最后一天全天赶路（0景点），提前把分到最后一天的必去点前移到前一天保底
+    if (ci === order.length - 1 && nDays > 1 && returnLeg && !returnLeg.schedule && (returnLeg.minutes / 60) > 7) {
+      const lastGroup = groups[nDays - 1];
+      const rescuedMusts = lastGroup.filter((p) => mustIds.has(p.id));
+      if (rescuedMusts.length) {
+        groups[nDays - 1] = lastGroup.filter((p) => !mustIds.has(p.id));
+        groups[nDays - 2] = [...rescuedMusts, ...groups[nDays - 2]];
+      }
+    }
 
     const arriveLeg = legToCity[ci];
     // 收紧当天景点量：必去点永不裁剪，其余进 suggestions（可手动加回）

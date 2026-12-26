@@ -29,6 +29,53 @@ export function openDb(file) {
       PRIMARY KEY (user_id, trip_id)
     );
     CREATE INDEX IF NOT EXISTS idx_trips_user ON trips(user_id, updated_at);
+
+    CREATE TABLE IF NOT EXISTS trip_invites (
+      code TEXT PRIMARY KEY,
+      owner_user_id INTEGER NOT NULL,
+      trip_id TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      expires_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_invites_trip ON trip_invites(owner_user_id, trip_id);
+
+    CREATE TABLE IF NOT EXISTS trip_collaborators (
+      owner_user_id INTEGER NOT NULL,
+      trip_id TEXT NOT NULL,
+      collaborator_user_id INTEGER NOT NULL,
+      member_id TEXT NOT NULL,
+      member_name TEXT NOT NULL,
+      role TEXT NOT NULL DEFAULT 'member',
+      joined_at INTEGER NOT NULL,
+      PRIMARY KEY (owner_user_id, trip_id, collaborator_user_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_collab_user ON trip_collaborators(collaborator_user_id);
+
+    CREATE TABLE IF NOT EXISTS trip_photos (
+      owner_user_id INTEGER NOT NULL,
+      trip_id TEXT NOT NULL,
+      photo_id TEXT NOT NULL,
+      uploader_user_id INTEGER NOT NULL,
+      uploader_member_id TEXT,
+      uploader_name TEXT,
+      local_asset_id TEXT,
+      taken_at TEXT NOT NULL,
+      latitude REAL,
+      longitude REAL,
+      width INTEGER NOT NULL DEFAULT 0,
+      height INTEGER NOT NULL DEFAULT 0,
+      day_number INTEGER,
+      location_id TEXT,
+      location_name TEXT,
+      match_source TEXT,
+      people_member_ids TEXT NOT NULL DEFAULT '[]',
+      caption TEXT NOT NULL DEFAULT '',
+      thumb_base64 TEXT,
+      updated_at INTEGER NOT NULL,
+      deleted INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (owner_user_id, trip_id, photo_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_trip_photos_sync ON trip_photos(owner_user_id, trip_id, updated_at);
   `);
   return db;
 }

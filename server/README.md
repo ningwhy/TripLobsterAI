@@ -30,6 +30,11 @@ node src/index.js  # 或 npm run dev（热重载）
 - `GET /api/planner/interests` — 兴趣类型列表
 - `POST /api/planner/corridor` — 多城走廊规划（S1-S5 管线）：`{origin, cities[]?, days, tripMode, roundTrip, ev, pace, interests[], mustVisit[], party...}`；cities 不传且已配 LLM 则 AI 推荐停留城市；cities 项支持 `{name, stopType:'waypoint', stayDays}`（过路城不设酒店）；`ev:true` 按每 250km 插充电停留（油车默认每 150km 服务区休息）；stats.cost 含油/电+过路费预估。详见根目录 `AI规划管线设计-多城走廊.md`
 - `POST /api/planner/recalc` — 编辑重算（S6）：`{scope:'day'|'trip', trip}`；用户增删改查/排序后提交整包 trip，scope=trip 额外做跨天衔接（次晨 9:00 从上一晚酒店出发重算首站交通）
+- `POST /api/booking/manifest` — 一站式票务与预订清单聚合（跨城车票 + 同城连续夜晚同名酒店自动合并 + 景点门票 + 多平台带参深链）
+- `POST /api/guide/local` — 当天当地天气联动建议 + 高德实测周边高分吃喝玩乐 + 站点避坑经验
+- `POST /api/guide/parse-notes` — 粘贴小红书/游记攻略文本，提取路线城市、天数、必去点与实用经验贴士
+- `POST /api/trips/:tripId/invite`、`POST /api/trips/join` — 小队 6 位云端邀请码生成与入队协同
+- `GET|POST /api/trips/:tripId/photos`、`PATCH|DELETE /api/trips/:tripId/photos/:photoId` — 小队共享相册（按地点与人物标签同步管理，限制 ≤64KB 缩略图防存储膨胀）
 - `GET /api/planner/prices?city=&name=&kind=hotel|ticket` — POI 价格（S7）：top3 候选比价卡（位置/评分/参考价/时间戳）+ 联盟 API 预留（OTA 反爬，不做爬虫抓取）
 
 ## 客户端对接
