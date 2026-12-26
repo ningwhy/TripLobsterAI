@@ -7,32 +7,32 @@ import 'package:flutter/material.dart';
 class PreviewColors {
   PreviewColors._();
 
-  // ---- 主色（PRD §5.0 原样落地）----
-  static const navy = Color(0xFF17212B); // 顶栏底
-  static const teal = Color(0xFF26C6A8); // 主强调
-  static const blue = Color(0xFF3B82F6); // 景点圆点
-  static const green = Color(0xFF34C77B); // 出发/到家圆点
-  static const orange = Color(0xFFFF9F43); // 酒店圆点
-  static const green2 = Color(0xFF0D9B84); // 当日已计价数字
+  // ---- 主色（已对齐章鱼旅行设计系统 #7C6DF7）----
+  static const navy = Color(0xFF6A58E8); // 顶栏底（章鱼紫深阶）
+  static const teal = Color(0xFF7C6DF7); // 主强调（章鱼紫）
+  static const blue = Color(0xFF7C6DF7); // 景点圆点（章鱼紫）
+  static const green = Color(0xFF3FCB8E); // 酒店/起点圆点（语义绿）
+  static const orange = Color(0xFFFFA45C); // 餐饮/交通圆点（语义橙）
+  static const green2 = Color(0xFF5B58D6); // 主色墨字
 
   // ---- 文字 ----
-  static const ink = Color(0xFF22303E); // 主文字
-  static const sub = Color(0xFF8A97A5); // 次级文字
-  static const dim = Color(0xFFB9C4CF); // 弱文字/占位
+  static const ink = Color(0xFF2E3552); // 主文字
+  static const sub = Color(0xFF8A93AB); // 次级文字
+  static const dim = Color(0xFFB9C0D4); // 弱文字/占位
 
   // ---- 线与底 ----
-  static const line = Color(0xFFE8EDF2);
-  static const line2 = Color(0xFFE2E9EF); // 时间轴轴线
+  static const line = Color(0xFFEDF0F7);
+  static const line2 = Color(0xFFE9ECF3); // 时间轴轴线
   static const cardBg = Color(0xFFFFFFFF);
-  static const pageBg = Color(0xFFF4F7FA);
-  static const dateBarBg = Color(0xFFE9EFF4); // 分组头底
-  static const chipGray = Color(0xFF7B8896);
+  static const pageBg = Color(0xFFF7F8FC);
+  static const dateBarBg = Color(0xFFEEF0FF); // 浅紫日期分组头底
+  static const chipGray = Color(0xFF7B84A0);
 
   // ---- 价格徽章（二态）----
-  static const priceGreenBg = Color(0xFFF0FBF8);
-  static const priceGreenBorder = Color(0xFFD4EDE5);
-  static const priceGrayBg = Color(0xFFF4F7FA);
-  static const priceGrayBorder = Color(0xFFE2E9EF);
+  static const priceGreenBg = Color(0xFFEEF0FF);
+  static const priceGreenBorder = Color(0xFFDED9FB);
+  static const priceGrayBg = Color(0xFFF7F8FC);
+  static const priceGrayBorder = Color(0xFFEDF0F7);
   // 红态色值【裁 P-3】：本轮**不实现**红态（"有价但待核实"的前提不存在 —— 酒店根本无价）。
   // 仅保留色值备用，**不写任何代码分支引用**，以免产生死代码。
   static const priceRedText = Color(0xFF9C2B1E);
@@ -40,11 +40,11 @@ class PreviewColors {
   static const priceRedBorder = Color(0xFFF3B4AB);
 
   // ---- 天气 ----
-  static const weatherBg = Color(0xFFF0FBF8);
-  static const weatherBorder = Color(0xFFD4EDE5);
-  static const tempHigh = Color(0xFFC0392B);
-  static const tempLow = Color(0xFF0B6BCB);
-  static const windText = Color(0xFF9AA7B4);
+  static const weatherBg = Color(0xFFEEF0FF);
+  static const weatherBorder = Color(0xFFDED9FB);
+  static const tempHigh = Color(0xFFFF6B7C);
+  static const tempLow = Color(0xFF5B58D6);
+  static const windText = Color(0xFF8A93AB);
 
   // ---- 语义：营业时间冲突（卡片描边红框，与价格徽章红框不得共用）----
   static const conflictBorder = Color(0xFFE5533D);

@@ -133,7 +133,7 @@ class _TransportPreferencePageState extends State<TransportPreferencePage> {
           color: isSelected ? AppColors.mintCircle : Colors.white,
           borderRadius: BorderRadius.circular(14),
           border: Border.all(
-            color: isSelected ? AppColors.green : const Color(0xFFE3EDE2),
+            color: isSelected ? AppColors.primary : AppColors.cardLine,
             width: isSelected ? 2 : 1,
           ),
         ),
@@ -182,7 +182,7 @@ class _TransportPreferencePageState extends State<TransportPreferencePage> {
           color: isSelected ? AppColors.mintCircle : Colors.white,
           borderRadius: BorderRadius.circular(14),
           border: Border.all(
-            color: isSelected ? AppColors.green : const Color(0xFFE3EDE2),
+            color: isSelected ? AppColors.primary : AppColors.cardLine,
             width: isSelected ? 2 : 1,
           ),
         ),

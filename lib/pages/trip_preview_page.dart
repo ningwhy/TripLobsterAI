@@ -974,7 +974,7 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
             ),
             ListTile(
               dense: true,
-              leading: const Icon(Icons.map_rounded, size: 20, color: Color(0xFF4CA84A)),
+              leading: const Icon(Icons.map_rounded, size: 20, color: PreviewColors.green),
               title: const Text('高德·详情与导航', style: TextStyle(fontSize: 14)),
               onTap: () {
                 Navigator.pop(ctx);
@@ -983,7 +983,7 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
             ),
             ListTile(
               dense: true,
-              leading: const Icon(Icons.flight_takeoff_rounded, size: 20, color: Color(0xFF2E7D9C)),
+              leading: const Icon(Icons.flight_takeoff_rounded, size: 20, color: PreviewColors.teal),
               title: Text('携程·${OtaDeepLink.buttonText(OtaDeepLink.purposeOf(loc))}',
                   style: const TextStyle(fontSize: 14)),
               onTap: () {
