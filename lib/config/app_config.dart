@@ -2,9 +2,9 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 /// 全局配置：后端服务器地址（可在设置页修改）
 class AppConfig {
-  /// 默认后端地址：本机 LAN IP（Android 真机同 WiFi 可直连）
-  /// 模拟器可改为 http://10.0.2.2:8787
-  static const String kDefaultServer = 'http://192.168.4.66:8787';
+  /// 默认后端地址：线上 HTTPS 服务（可在设置页切换为局域网或本地调试地址）
+  /// 模拟器本地调试可改为 http://10.0.2.2:8787
+  static const String kDefaultServer = 'https://trip.yan.pub';
 
   static String serverBaseUrl = kDefaultServer;
 
