@@ -154,6 +154,7 @@ class ApiClient {
     String budget = 'comfort',
     List<String> mustVisit = const [],
     bool roundTrip = true,
+    Map<String, dynamic>? homeLocation,
   }) async {
     final data = await _request('POST', '/api/planner/generate', body: {
       'city': city,
@@ -166,6 +167,7 @@ class ApiClient {
       'description': description,
       'roundTrip': roundTrip,
       'fromCity': fromCity,
+      if (homeLocation != null) 'homeLocation': homeLocation,
       'adults': adults,
       'children': children,
       'rooms': rooms,

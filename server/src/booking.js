@@ -221,7 +221,7 @@ export function buildBookingManifest(trip) {
     const dayNumber = parseInt(day.dayNumber, 10) || di + 1;
     const locs = Array.isArray(day.locations) ? day.locations : [];
     for (const loc of locs) {
-      if (loc?.type !== 'hotel') continue;
+      if (loc?.type !== 'hotel' || loc?.boundaryRole === 'dayStart') continue;
       nightlyHotels.push({ di, date, dayNumber, loc });
     }
   }

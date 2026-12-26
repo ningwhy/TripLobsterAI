@@ -15,6 +15,7 @@ import {
   stage5HydrateEdgesWithAmap,
   runFiveStagePipeline,
 } from '../src/pipeline.js';
+import { buildBookingManifest } from '../src/booking.js';
 
 let failed = 0;
 function check(name, cond, extra = '') {
@@ -129,6 +130,8 @@ function makeDeps({ llmPayload = null } = {}) {
       arrMin: 640,
       dur: 130,
       distKm: 1068,
+      originGeo: { lat: 39.9042, lng: 116.4074 },
+      destGeo: { lat: 31.2304, lng: 121.4737 },
       arrHub: { transport: { flightNumber: null, departureTime: '08:30', arrivalTime: '10:40', price: null } },
     }),
     segmentMinutes: async (from, to, _city, mode) => {
@@ -153,7 +156,7 @@ function makeDeps({ llmPayload = null } = {}) {
       latitude: poi.lat,
       longitude: poi.lng,
       city: poi.city || '',
-      type: extra.isMeal ? 'restaurant' : (poi.typecode === 'rental' ? 'transport' : (poi.typecode?.startsWith('15') ? 'transport' : (poi.typecode?.startsWith('10') ? 'hotel' : (poi.typecode?.startsWith('06') ? 'shopping' : 'attraction')))),
+      type: extra.isMeal ? 'restaurant' : (poi.typecode === 'home' ? 'home' : (poi.typecode === 'rental' ? 'transport' : (poi.typecode?.startsWith('15') ? 'transport' : (poi.typecode?.startsWith('10') ? 'hotel' : (poi.typecode?.startsWith('06') ? 'shopping' : 'attraction'))))),
       hubKind: poi.typecode === 'rental' ? 'rental' : (poi.typecode?.startsWith('1501') ? 'airport' : null),
       stayMinutes: stay,
       transportMinutes: travel ? travel.minutes : null,
@@ -176,6 +179,7 @@ function makeDeps({ llmPayload = null } = {}) {
       leaveTime: `${String(Math.floor((((arrival + stay) % 1440) + 1440) % 1440 / 60)).padStart(2, '0')}:${String(Math.round((((arrival + stay) % 1440) + 1440) % 1440 % 60)).padStart(2, '0')}`,
       cost: poi.cost ?? null,
       mealFor: extra.isMeal || null,
+      boundaryRole: extra.boundaryRole ?? poi._boundaryRole ?? null,
       _must: Boolean(extra.must || poi._must),
     }),
     isLlmEnabled: () => Boolean(llmPayload),
@@ -235,14 +239,36 @@ const res = await runFiveStagePipeline(
 );
 
 check('P1 source=llm+rule 且包含 5 阶段标识', res.stats.source === 'llm+rule' && res.stats.pipeline.length === 5, res.stats.pipeline.join('>'));
-check('P2 Day1 包含去程成对机场枢纽且标 isAutoAdded', res.trip.days[0].locations[0].hubKind === 'airport' && res.trip.days[0].locations[0].isAutoAdded === true && res.trip.days[0].locations[1].transport?.scope === 'intercity');
-check('P3 Day1 迪士尼游玩并锁定迪士尼乐园酒店过夜', res.trip.days[0].locations.some((l) => l.name === '上海迪士尼度假区') && res.trip.days[0].locations.some((l) => l.name === '上海迪士尼乐园酒店'));
-check('P4 Day1 包含购物点「迪士尼小镇」与餐饮「蓝蛙」四类齐备', res.trip.days[0].locations.some((l) => l.type === 'shopping') && res.trip.days[0].locations.some((l) => l.type === 'restaurant'));
-check('P5 Day3 尾部对称注入返程机场枢纽与跨城航班', (() => {
-  const d3 = res.trip.days[2].locations;
-  const last = d3[d3.length - 1];
-  return last.hubKind === 'airport' && last.name === '北京首都国际机场' && last.transport?.scope === 'intercity';
+check('P2 Day1 包含家起点→去程成对机场枢纽且标 isAutoAdded', (() => {
+  const d1 = res.trip.days[0].locations;
+  return d1[0].type === 'home' && d1[0].boundaryRole === 'dayStart' && d1[0].stayMinutes === 0 && d1[0].transport === null
+    && d1[1].hubKind === 'airport' && d1[1].isAutoAdded === true && d1[1].transport?.scope === 'intraCity'
+    && d1[2].transport?.scope === 'intercity';
 })());
+check('P3 Day1 迪士尼游玩并锁定迪士尼乐园酒店过夜', res.trip.days[0].locations.some((l) => l.name === '上海迪士尼度假区') && res.trip.days[0].locations.some((l) => l.name === '上海迪士尼乐园酒店' && l.boundaryRole === 'nightStay'));
+check('P4 Day1 包含购物点「迪士尼小镇」与餐饮「蓝蛙」四类齐备', res.trip.days[0].locations.some((l) => l.type === 'shopping') && res.trip.days[0].locations.some((l) => l.type === 'restaurant'));
+check('P5 Day3 尾部对称注入返程机场枢纽、跨城航班与家终点闭环', (() => {
+  const d3 = res.trip.days[2].locations;
+  const retArr = d3[d3.length - 2];
+  const homeEnd = d3[d3.length - 1];
+  return retArr.hubKind === 'airport' && retArr.name === '北京首都国际机场' && retArr.transport?.scope === 'intercity'
+    && homeEnd.type === 'home' && homeEnd.boundaryRole === 'tripEnd' && homeEnd.stayMinutes === 0 && homeEnd.transport?.scope === 'intraCity';
+})());
+check('P11 Day2 首站为昨晚酒店 dayStart 镜像（无悬空线），末站为当晚酒店', (() => {
+  const d2 = res.trip.days[1].locations;
+  return d2[0].type === 'hotel' && d2[0].boundaryRole === 'dayStart' && d2[0].stayMinutes === 0 && d2[0].transport === null
+    && d2[1].transport?.scope === 'intraCity'
+    && d2[d2.length - 1].type === 'hotel' && d2[d2.length - 1].boundaryRole === 'nightStay';
+})());
+check('P12 Day3 首站为第2晚酒店 dayStart 镜像（无悬空线）', (() => {
+  const d3 = res.trip.days[2].locations;
+  return d3[0].type === 'hotel' && d3[0].boundaryRole === 'dayStart' && d3[0].stayMinutes === 0 && d3[0].transport === null
+    && d3[1].transport?.scope === 'intraCity';
+})());
+check('P13 每一天首站 transport===null 且后续每一站均有真实交通线（零悬空）',
+  res.trip.days.every((d) => d.locations[0].transport === null && d.locations.slice(1).every((l) => Boolean(l.transport))));
+const bookingManifest = buildBookingManifest(res.trip);
+check('P14 buildBookingManifest 严守防双计：3天2晚仅生成 2 笔酒店订单', bookingManifest.hotels.length === 2, `hotels=${bookingManifest.hotels.map((h) => h.name).join(',')}`);
 check('P6 Stage 5 相邻两点均调用实时路径并填充 routeSummary / 票价', (() => {
   const intraEdges = res.trip.days.flatMap((d) => d.locations).filter((l) => l.transport?.scope === 'intraCity');
   const hasSubway = intraEdges.some((l) => l.transport.type === 'subway' && l.transport.transitCost === 5);

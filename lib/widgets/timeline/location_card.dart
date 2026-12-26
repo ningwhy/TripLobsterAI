@@ -133,7 +133,64 @@ class LocationCard extends StatelessWidget {
                     style: PreviewText.cardName,
                   ),
                 ),
-                if (loc.isAutoAdded) ...[
+                if (loc.isDayStartAnchor) ...[
+                  const SizedBox(width: 6),
+                  const DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: Color(0xFFEAF9F2),
+                      borderRadius: BorderRadius.all(Radius.circular(5)),
+                    ),
+                    child: Padding(
+                      padding: EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+                      child: Text(
+                        '☀️ 日初起点',
+                        style: TextStyle(
+                          fontSize: 9.5,
+                          fontWeight: FontWeight.w600,
+                          color: Color(0xFF1B8F5E),
+                        ),
+                      ),
+                    ),
+                  ),
+                ] else if (loc.isTripEndAnchor) ...[
+                  const SizedBox(width: 6),
+                  const DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: Color(0xFFEAF9F2),
+                      borderRadius: BorderRadius.all(Radius.circular(5)),
+                    ),
+                    child: Padding(
+                      padding: EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+                      child: Text(
+                        '🏠 行程终点',
+                        style: TextStyle(
+                          fontSize: 9.5,
+                          fontWeight: FontWeight.w600,
+                          color: Color(0xFF1B8F5E),
+                        ),
+                      ),
+                    ),
+                  ),
+                ] else if (loc.boundaryRole == 'nightStay') ...[
+                  const SizedBox(width: 6),
+                  const DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: Color(0xFFEEF0FF),
+                      borderRadius: BorderRadius.all(Radius.circular(5)),
+                    ),
+                    child: Padding(
+                      padding: EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+                      child: Text(
+                        '🌙 当晚住宿',
+                        style: TextStyle(
+                          fontSize: 9.5,
+                          fontWeight: FontWeight.w600,
+                          color: Color(0xFF5B58D6),
+                        ),
+                      ),
+                    ),
+                  ),
+                ] else if (loc.isAutoAdded) ...[
                   const SizedBox(width: 6),
                   const DecoratedBox(
                     decoration: BoxDecoration(
@@ -276,25 +333,29 @@ class LocationCard extends StatelessWidget {
               ),
             ],
             const SizedBox(height: 6),
-            // ④ 操作区（酒店/景点无价 → 深链即价格入口，PR-08）
+            // ④ 操作区（日初/终点镜像节点仅保留导航，防误删或重复记账；酒店/景点无价 → 深链即价格入口，PR-08）
             Wrap(
               spacing: 8,
-              children: [
-                _action(OtaDeepLink.buttonText(OtaDeepLink.purposeOf(loc)), onOta),
-                _action('调整停留', onEditStay),
-                // 补录入口**不受 showPrice 限制**：酒店/景点无参考价源，
-                // 恰恰是最需要用户自己填的两类（见 `onManualCost` 注释）。
-                if (onManualCost != null)
-                  _action(
-                    loc.manualCost == null
-                        ? PreviewStrings.manualCostAdd
-                        : PreviewStrings.manualCostEdit,
-                    onManualCost!,
-                  ),
-                if (onSwitchHotel != null) _action('换一家', onSwitchHotel!),
-                if (onEditExperience != null) _action('经验贴士', onEditExperience!),
-                _action('移除', onRemove, color: PreviewColors.sub),
-              ],
+              children: loc.isBoundaryMirror
+                  ? [
+                      _action(OtaDeepLink.buttonText(OtaDeepLink.purposeOf(loc)), onOta),
+                    ]
+                  : [
+                      _action(OtaDeepLink.buttonText(OtaDeepLink.purposeOf(loc)), onOta),
+                      _action('调整停留', onEditStay),
+                      // 补录入口**不受 showPrice 限制**：酒店/景点无参考价源，
+                      // 恰恰是最需要用户自己填的两类（见 `onManualCost` 注释）。
+                      if (onManualCost != null)
+                        _action(
+                          loc.manualCost == null
+                              ? PreviewStrings.manualCostAdd
+                              : PreviewStrings.manualCostEdit,
+                          onManualCost!,
+                        ),
+                      if (onSwitchHotel != null) _action('换一家', onSwitchHotel!),
+                      if (onEditExperience != null) _action('经验贴士', onEditExperience!),
+                      _action('移除', onRemove, color: PreviewColors.sub),
+                    ],
             ),
           ],
         ),
@@ -513,6 +574,9 @@ class LocationCard extends StatelessWidget {
   }
 
   static IconData _icon(Location loc) {
+    if (loc.isDayStartAnchor && loc.type == LocationType.hotel) {
+      return Icons.wb_sunny_rounded;
+    }
     if (loc.type == LocationType.transport) {
       switch (loc.hubKind) {
         case 'airport':

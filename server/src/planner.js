@@ -822,6 +822,7 @@ function ratingOf(poi) {
 
 // 六类归类（与客户端 PoiClassifier 一致）：美食/住宿/游玩/购物/枢纽/其他
 function classifyType(typecode = '', name = '') {
+  if (typecode === 'home') return 'home';
   if (typecode.startsWith('05')) return 'restaurant';
   if (typecode.startsWith('10')) return 'hotel';
   if (typecode.startsWith('06')) return 'shopping';
@@ -1144,7 +1145,10 @@ function clusterByDay(selected, days, cap) {
 }
 
 function compactLineName(raw = '') {
-  return String(raw || '').replace(/\(.*?\)|（.*?）/g, '').trim();
+  return String(raw || '')
+    .replace(/\(.*?\)|（.*?）/g, '')
+    .replace(/--[^)）]*[)）]/g, '')
+    .trim();
 }
 
 function buildDrivingSummary(pathObj, routeObj, { isTaxi = false } = {}) {
@@ -1547,7 +1551,7 @@ async function buildIntercityPrefix(fromCity, toCity, vehicle, warnings) {
   warnings.push(
     `跨城交通建议：${conf.emoji} ${line.no ? line.no + ' ' : ''}${fromCity} ${line.dep} → ${toCity} ${line.arr}${line.price ? `（约¥${line.price}）` : ''}，第1天行程从到达后开始`
   );
-  return { depHub, arrHub, depMin, arrMin, depPoi, arrPoi, distKm, dur: line.dur, conf };
+  return { depHub, arrHub, depMin, arrMin, depPoi, arrPoi, distKm, dur: line.dur, conf, originGeo: o, destGeo: dest };
 }
 
 async function buildIntercityReturn(prefix, fromCity, toCity, vehicle, lastDay, driveMode, warnings) {
@@ -1909,6 +1913,7 @@ function toLocation(poi, arrival, stay, travel, extra = {}) {
     arrivalTime: Number.isFinite(arrival) ? fmt(arrival) : null,
     leaveTime: Number.isFinite(arrival) && Number.isFinite(stay) ? fmt(arrival + stay) : null,
     mealFor: extra.isMeal || null,
+    boundaryRole: extra.boundaryRole ?? poi._boundaryRole ?? null,
     _must: Boolean(extra.must || poi._must),
   };
 }

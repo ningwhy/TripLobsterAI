@@ -383,6 +383,13 @@ class Location {
   String? voucherNote;
   /// 该地点的吃喝玩乐 / 避坑经验笔记（用户手写或攻略提取导入）
   String? experienceNote;
+  /// 天的分界铰链角色：'dayStart'（日初出发镜像：家/昨晚酒店，stay=0 不订房不计费）
+  /// / 'nightStay'（当晚实际入住酒店）/ 'tripEnd'（行程终点回家镜像，stay=0）
+  String? boundaryRole;
+
+  bool get isDayStartAnchor => boundaryRole == 'dayStart';
+  bool get isTripEndAnchor => boundaryRole == 'tripEnd';
+  bool get isBoundaryMirror => isDayStartAnchor || isTripEndAnchor;
 
   Location({
     String? id,
@@ -422,6 +429,7 @@ class Location {
     this.voucherCode,
     this.voucherNote,
     this.experienceNote,
+    this.boundaryRole,
   }) : id = id ?? const Uuid().v4();
 
   /// 清空「针对某个日期」的营业事实（T04：日期变化 / 跨日移动后调用）。
@@ -506,6 +514,7 @@ class Location {
     'voucherCode': voucherCode,
     'voucherNote': voucherNote,
     'experienceNote': experienceNote,
+    'boundaryRole': boundaryRole,
   };
 
   /// 🔒 [address] 声明为非空 `String`，故从 JSON 取值**必须**做 null 兜底。
@@ -564,6 +573,7 @@ class Location {
     voucherCode: json['voucherCode'] as String?,
     voucherNote: json['voucherNote'] as String?,
     experienceNote: json['experienceNote'] as String?,
+    boundaryRole: json['boundaryRole'] as String?,
   );
 }
 

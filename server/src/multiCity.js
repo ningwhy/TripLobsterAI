@@ -887,18 +887,33 @@ export async function recalcTrip(input, { travelFn = null } = {}) {
   let tripChained = false;
   for (const day of trip.days) {
     if (!Array.isArray(day.locations)) continue;
-    // scope=trip：跨天衔接（P1-13）——上一晚酒店 → 次晨 9:00 出发 → 当天首站
+    // scope=trip：跨天衔接（P1-13）—— 若已有次晨 dayStart 酒店镜像节点则同步酒店信息（换酒店跨天联动）；否则保持旧衔接兼容
     if (scope === 'trip' && prevDayHotel && day.locations.length) {
       const first = day.locations[0];
-      const firstIsHub = first.type === 'transport' && (first._intercity || first.transport?.scope === 'intercity');
-      if (!firstIsHub && first.type !== 'hotel' && [prevDayHotel.longitude, prevDayHotel.latitude, first.longitude, first.latitude].every(Number.isFinite)) {
-        const t = await doTravel(prevDayHotel, first);
-        if (t) {
-          first.transportMinutes = t.minutes;
-          first.transportMode = mode;
-          first.transport = buildEdgeTransport(t, 540, 540 + t.minutes);
-          first.arrivalTime = fmt(540 + t.minutes);
-          tripChained = true;
+      if (first.type === 'hotel' && first.boundaryRole === 'dayStart') {
+        first.name = prevDayHotel.name || first.name;
+        first.address = prevDayHotel.address ?? first.address;
+        first.latitude = prevDayHotel.latitude;
+        first.longitude = prevDayHotel.longitude;
+        first.city = prevDayHotel.city || first.city;
+        first.stayMinutes = 0;
+        first.transport = null;
+        first.transportMinutes = null;
+        const startStr = toMin(first.arrivalTime) ? first.arrivalTime : '09:00';
+        first.arrivalTime = startStr;
+        first.leaveTime = startStr;
+        tripChained = true;
+      } else {
+        const firstIsHub = first.type === 'transport' && (first._intercity || first.transport?.scope === 'intercity');
+        if (!firstIsHub && first.type !== 'hotel' && [prevDayHotel.longitude, prevDayHotel.latitude, first.longitude, first.latitude].every(Number.isFinite)) {
+          const t = await doTravel(prevDayHotel, first);
+          if (t) {
+            first.transportMinutes = t.minutes;
+            first.transportMode = mode;
+            first.transport = buildEdgeTransport(t, 540, 540 + t.minutes);
+            first.arrivalTime = fmt(540 + t.minutes);
+            tripChained = true;
+          }
         }
       }
     }
@@ -914,7 +929,10 @@ export async function recalcTrip(input, { travelFn = null } = {}) {
         prev = loc;
         continue;
       }
-      const stay = Math.max(15, parseInt(loc.stayMinutes, 10) || 90);
+      const isBoundaryZero = loc.boundaryRole === 'dayStart' || loc.boundaryRole === 'tripEnd' || loc.type === 'home';
+      const stay = isBoundaryZero
+        ? Math.max(0, parseInt(loc.stayMinutes, 10) || 0)
+        : Math.max(15, parseInt(loc.stayMinutes, 10) || 90);
       loc.stayMinutes = stay;
       let segResult = null;
       if (prev) {
@@ -936,16 +954,22 @@ export async function recalcTrip(input, { travelFn = null } = {}) {
       loc.arrivalTime = fmt(arrival);
       loc.leaveTime = fmt(arrival + stay);
       const closeMin = toMin(loc.closeTime);
-      if (closeMin !== null && arrival + stay > closeMin) {
+      if (!isBoundaryZero && closeMin !== null && arrival + stay > closeMin) {
         warnings.push(`「${loc.name}」${loc.closeTime}打烊，当前排法停留不足（${loc.arrivalTime}到达），建议调换顺序或压缩前站`);
       }
       prev = loc;
     }
-    // 记录当晚酒店，供次晨跨天衔接（取当天最后一个酒店类点）
+    // 记录当晚入住酒店（排除次晨 dayStart 镜像），供次晨跨天衔接
     for (let i = day.locations.length - 1; i >= 0; i--) {
       const l = day.locations[i];
-      if (l.type === 'hotel' && Number.isFinite(l.longitude)) {
-        prevDayHotel = { longitude: l.longitude, latitude: l.latitude, city: l.city || '' };
+      if (l.type === 'hotel' && l.boundaryRole !== 'dayStart' && Number.isFinite(l.longitude)) {
+        prevDayHotel = {
+          name: l.name,
+          address: l.address || '',
+          longitude: l.longitude,
+          latitude: l.latitude,
+          city: l.city || '',
+        };
         break;
       }
     }

@@ -461,7 +461,7 @@ class BookingManifestBuilder {
     for (var di = 0; di < trip.days.length; di++) {
       final day = trip.days[di];
       for (final loc in day.locations) {
-        if (loc.type == LocationType.hotel) {
+        if (loc.type == LocationType.hotel && !loc.isDayStartAnchor) {
           nightly.add((
             dayIdx: di,
             dateObj: DateTime(day.date.year, day.date.month, day.date.day),

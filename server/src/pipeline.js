@@ -11,8 +11,8 @@ const BAD_RESTAURANT_RE = /临时上下客|上下客点|停车场|出入口|入�
 const BAD_SHOPPING_RE = /停车场|出入口|洗手间|厕所|卫生间|售票|ATM|便利店|超市/;
 
 export const PACE_CONFIG = {
-  relaxed: { startClock: 9 * 60 + 30, stayFactor: 1.2, bufferMin: 12, dayPlayCap: 2, dayEndLimit: 20 * 60 + 30, label: '轻松' },
-  normal: { startClock: 9 * 60, stayFactor: 1.0, bufferMin: 5, dayPlayCap: 3, dayEndLimit: 21 * 60 + 30, label: '标准' },
+  relaxed: { startClock: 9 * 60 + 30, stayFactor: 1.2, bufferMin: 15, dayPlayCap: 2, dayEndLimit: 20 * 60 + 30, label: '轻松' },
+  normal: { startClock: 9 * 60, stayFactor: 1.0, bufferMin: 0, dayPlayCap: 3, dayEndLimit: 21 * 60 + 30, label: '标准' },
   packed: { startClock: 8 * 60, stayFactor: 0.8, bufferMin: 0, dayPlayCap: 5, dayEndLimit: 22 * 60 + 15, label: '特种兵' },
 };
 
@@ -84,6 +84,10 @@ async function resolvePoiByName(city, name, kind, deps) {
   return normList[0];
 }
 
+function isHomeNode(p) {
+  return p && (p._kind === 'home' || p.type === 'home' || p.typecode === 'home');
+}
+
 function isHotelNode(p) {
   return p && (p._kind === 'hotel' || p.type === 'hotel');
 }
@@ -97,7 +101,7 @@ function isMealNode(p) {
 }
 
 function isPlayOrShopNode(p) {
-  return p && !isHubNode(p) && !isHotelNode(p) && !isMealNode(p);
+  return p && !isHomeNode(p) && !isHubNode(p) && !isHotelNode(p) && !isMealNode(p);
 }
 
 function isSameCity(a, b) {
@@ -503,6 +507,10 @@ export async function stage2OrderStayPoints(stage1, ctx, deps) {
       if (dinner) nodes.push(dinner);
     }
 
+    // 记录昨晚酒店（用于次晨日初出发铰链节点，确保每天首尾闭合无悬空线）
+    const dayStartHotel = prevHotel;
+    let tonightHotel = null;
+
     // 为非末日匹配酒店（住）：过夜锚点 > LLM 推荐片区 > 同城连住 > 当晚+次晨加权重心
     if (!isLastDay) {
       const nextDayPlay = [...(daySlots[i + 1]?.attractions || []), ...(daySlots[i + 1]?.shopping || [])]
@@ -523,10 +531,12 @@ export async function stage2OrderStayPoints(stage1, ctx, deps) {
         const hotelNode = cloneNode(prevHotel, {
           _kind: 'hotel',
           typecode: '100100',
+          _boundaryRole: 'nightStay',
           _stayNote: '连住',
           _hotelCandidates: prevHotelCands,
         });
         nodes.push(hotelNode);
+        tonightHotel = prevHotel;
         warnings.push(`第${i + 1}晚住宿：继续连住「${prevHotel.name}」（免搬行李）`);
       } else {
         const anchors = [];
@@ -556,6 +566,7 @@ export async function stage2OrderStayPoints(stage1, ctx, deps) {
             const hotelNode = cloneNode(best.poi, {
               _kind: 'hotel',
               typecode: '100100',
+              _boundaryRole: 'nightStay',
               _stayNote: overnightPoi ? `就近「${overnightPoi.name}」过夜` : (slot.hotelArea?.reason || null),
               _hotelCandidates: hotelCandidates,
             });
@@ -563,6 +574,7 @@ export async function stage2OrderStayPoints(stage1, ctx, deps) {
             prevHotel = best.poi;
             prevHotelCands = hotelCandidates;
             prevHotelWasOvernightAnchor = Boolean(overnightPoi);
+            tonightHotel = best.poi;
             const partyNote = party.children > 0 ? `${party.adults}大${party.children}小` : `${party.adults}人`;
             const roomNote = party.roomType ? `·${ROOM_TYPE_LABEL[party.roomType]}` : '';
             warnings.push(`第${i + 1}晚住宿：${best.poi.name}（${best.reason}｜${partyNote}·${party.rooms}间${roomNote}，房型库存请预订时确认）${cands.length > 1 ? `，另有${cands.length - 1}个候选可在行程中切换` : ''}`);
@@ -571,6 +583,21 @@ export async function stage2OrderStayPoints(stage1, ctx, deps) {
           }
         }
       }
+    }
+
+    // 宿泊铰链：第 2..N 天头部显式插入「昨晚酒店 · 晨起/退房出发」镜像节点（stay=0，不参与订房与计费）
+    if (i >= 1 && dayStartHotel) {
+      const sameAsTonight = tonightHotel && (tonightHotel.id === dayStartHotel.id || normKey(tonightHotel.name) === normKey(dayStartHotel.name));
+      const morningHotelNode = cloneNode(dayStartHotel, {
+        _kind: 'hotel',
+        typecode: '100100',
+        _boundaryRole: 'dayStart',
+        isAutoAdded: true,
+        _stayOverride: 0,
+        _stayNote: sameAsTonight ? '晨起出发（续住）' : '退房出发',
+        _hotelCandidates: null,
+      });
+      nodes.unshift(morningHotelNode);
     }
 
     orderedDays.push({ dayIndex: i, dateISO, theme: slot.theme, nodes });
@@ -727,6 +754,55 @@ export async function stage3InjectTransportHubs(stage2, ctx, deps) {
     }
   }
 
+  // 3e. 首尾广义住宿原点（家/出发地）闭环：Day 1 头部启程 + 往返末日尾部回家
+  let homeOrigin = null;
+  if (ctx.homeLocation && Number.isFinite(Number(ctx.homeLocation.latitude)) && Number.isFinite(Number(ctx.homeLocation.longitude))) {
+    const hc = cleanCity(ctx.homeLocation.city || fromCity || city);
+    homeOrigin = {
+      id: 'home_origin',
+      name: ctx.homeLocation.name || `${hc}出发地`,
+      address: ctx.homeLocation.address || '',
+      lat: Number(ctx.homeLocation.latitude),
+      lng: Number(ctx.homeLocation.longitude),
+      city: ctx.homeLocation.city || hc,
+      cost: null,
+    };
+  } else if (hubAnchors?.originGeo && Number.isFinite(hubAnchors.originGeo.lat) && Number.isFinite(hubAnchors.originGeo.lng)) {
+    const fc = cleanCity(fromCity);
+    homeOrigin = {
+      id: 'home_origin',
+      name: `${fc}出发地`,
+      address: `${fc}市区`,
+      lat: hubAnchors.originGeo.lat,
+      lng: hubAnchors.originGeo.lng,
+      city: fc,
+      cost: null,
+    };
+  }
+  if (homeOrigin && daysWithHubs.length > 0) {
+    daysWithHubs[0].nodes.unshift({
+      ...homeOrigin,
+      _kind: 'home',
+      typecode: 'home',
+      _boundaryRole: 'dayStart',
+      isAutoAdded: true,
+      _stayOverride: 0,
+      _stayNote: '从出发地启程',
+    });
+    if (roundTrip) {
+      daysWithHubs[daysWithHubs.length - 1].nodes.push({
+        ...homeOrigin,
+        id: 'home_return',
+        _kind: 'home',
+        typecode: 'home',
+        _boundaryRole: 'tripEnd',
+        isAutoAdded: true,
+        _stayOverride: 0,
+        _stayNote: '回到出发地',
+      });
+    }
+  }
+
   return { daysWithHubs, hubAnchors, suggestions: stage2.suggestions };
 }
 
@@ -744,7 +820,9 @@ export function stage4ElasticPaceChain(stage3, ctx, deps) {
     const hasReturnHub = isLast && d.nodes.some((n) => n._hubRole === 'return_dep');
     const nodes = d.nodes.map((n) => {
       let stay;
-      if (Number.isFinite(n._stayOverride)) {
+      if (n._boundaryRole === 'dayStart' || n._boundaryRole === 'tripEnd' || n._stayOverride === 0) {
+        return { ...n, _stayMinutes: 0 };
+      } else if (Number.isFinite(n._stayOverride)) {
         stay = n._stayOverride;
       } else if (isHotelNode(n)) {
         stay = 600;
@@ -772,7 +850,7 @@ export function stage4ElasticPaceChain(stage3, ctx, deps) {
     // 粗算柔性总时长（真实路网由 Stage 5 精准替换），超载时仅裁剪非必去玩/购点
     // （紧邻全天乐园的步行配套如「迪士尼小镇」仅按 10 分钟接驳计）
     const estimateTotal = (arr) => {
-      const body = arr.filter((n) => !isHubNode(n) && !isHotelNode(n));
+      const body = arr.filter((n) => !isHomeNode(n) && !isHubNode(n) && !isHotelNode(n));
       let t = startClock;
       for (let i = 0; i < body.length; i++) {
         if (i > 0) t += (hasFullDayPark ? 10 : 25) + paceCfg.bufferMin;
@@ -821,19 +899,50 @@ export function stage4ElasticPaceChain(stage3, ctx, deps) {
 // ===========================================================================
 // Stage 5：相邻两点逐对请求高德实时路径 API，填充「线」详情与精确时刻链
 // ===========================================================================
-async function hydrateSingleDay(day, { prevDayHotel, city, driveMode, paceCfg, homeLocation, warnings }, deps) {
+async function hydrateSingleDay(day, { prevDayHotel, city, fromCity, driveMode, paceCfg, homeLocation, warnings }, deps) {
   const mode = driveMode ? 'drive' : 'transit';
   const nodes = day.nodes.slice();
   const locations = [];
   let clock = day.startClock;
   let prevGeo = day.dayIndex === 0 ? (homeLocation && Number.isFinite(homeLocation.latitude) && Number.isFinite(homeLocation.longitude) ? { lng: homeLocation.longitude, lat: homeLocation.latitude, city: homeLocation.city || '' } : null) : prevDayHotel;
+  let cachedFirstEdge = null;
 
   for (let i = 0; i < nodes.length; i++) {
     const node = nodes[i];
-    const stay = node._stayMinutes || 90;
+    const isBoundaryZero = node._boundaryRole === 'dayStart' || node._boundaryRole === 'tripEnd';
+    const stay = isBoundaryZero ? 0 : (node._stayMinutes || 90);
     const isIntercityArr = node._intercityEdge?.scope === 'intercity';
     const isOutboundDep = node._hubRole === 'outbound_dep';
     const isReturnDep = node._hubRole === 'return_dep';
+
+    // 日初起点锚（家出发地 / 昨晚酒店晨起或退房出发）：stay=0、transport=null，彻底消灭无头悬空线
+    if (i === 0 && node._boundaryRole === 'dayStart') {
+      let startMin = day.dayIndex === 0 ? day.startClock : paceCfg.startClock;
+      if (nodes[1]?._hubRole === 'outbound_dep' && nodes[2]?._fixedDepMin != null) {
+        const hubStay = nodes[1]._stayMinutes || 60;
+        const targetHubArr = nodes[2]._fixedDepMin - hubStay;
+        if (Number.isFinite(node.lng) && Number.isFinite(node.lat) && Number.isFinite(nodes[1].lng) && Number.isFinite(nodes[1].lat)) {
+          cachedFirstEdge = await deps.segmentMinutes(node, nodes[1], node.city || fromCity || city, driveMode ? 'drive' : 'transit');
+        }
+        const edgeDur = cachedFirstEdge ? cachedFirstEdge.minutes : 45;
+        // 早班机倒推家门出发时刻保底 04:00，避免跨前一日出现负数绕回
+        startMin = Math.max(240, targetHubArr - edgeDur);
+        if (cachedFirstEdge) {
+          cachedFirstEdge.departureTime = deps.fmt(startMin);
+          cachedFirstEdge.arrivalTime = deps.fmt(startMin + edgeDur);
+        }
+      }
+      const loc = deps.toLocation(node, startMin, 0, null, {
+        openHours: deps.emptyOpenHours('not_parsed'),
+        boundaryRole: 'dayStart',
+      });
+      if (node.isAutoAdded) loc.isAutoAdded = true;
+      if (node._stayNote) loc.stayNote = node._stayNote;
+      locations.push(loc);
+      clock = startMin;
+      prevGeo = node;
+      continue;
+    }
 
     if (isIntercityArr) {
       // 跨城大交通边：由前一个枢纽节点离开时刻精确衔接
@@ -861,19 +970,23 @@ async function hydrateSingleDay(day, { prevDayHotel, city, driveMode, paceCfg, h
 
     // 所有非跨城相邻点对 → 实时调用高德路径 API（零写死假交通时间）
     let travel = null;
-    if (prevGeo && Number.isFinite(prevGeo.lng) && Number.isFinite(prevGeo.lat) && Number.isFinite(node.lng) && Number.isFinite(node.lat)) {
-      const segMode = (isOutboundDep || isReturnDep) ? (driveMode ? 'drive' : 'transit') : mode;
+    if (i === 1 && isOutboundDep && cachedFirstEdge) {
+      travel = cachedFirstEdge;
+      const targetArr = nodes[i + 1]?._fixedDepMin != null ? nodes[i + 1]._fixedDepMin - stay : (clock + travel.minutes);
+      travel.arrivalTime = deps.fmt(targetArr);
+      clock = targetArr;
+    } else if (prevGeo && Number.isFinite(prevGeo.lng) && Number.isFinite(prevGeo.lat) && Number.isFinite(node.lng) && Number.isFinite(node.lat)) {
+      const segMode = (isOutboundDep || isReturnDep || node._boundaryRole === 'tripEnd') ? (driveMode ? 'drive' : 'transit') : mode;
       travel = await deps.segmentMinutes(prevGeo, node, node.city || city, segMode);
-      // 机场/高铁站去程或返程：若公交极慢(>100分钟)提示或保留真实路线；返程时在真实耗时基础上计算精确出发时刻
       if (travel && isOutboundDep && locations.length === 0) {
-        // 家 → 出发枢纽：倒推在家出发时刻，确保准时抵达值机
+        // 兼容无家起点节点时的倒推
         const targetArr = nodes[i + 1]?._fixedDepMin != null ? nodes[i + 1]._fixedDepMin - stay : clock;
         travel.departureTime = deps.fmt(targetArr - travel.minutes);
         travel.arrivalTime = deps.fmt(targetArr);
         clock = targetArr;
       } else if (travel) {
         const depTime = locations.length > 0 ? clock : (day.dayIndex > 0 && prevDayHotel ? paceCfg.startClock : clock);
-        const buf = (!isHubNode(node) && locations.length > 0) ? paceCfg.bufferMin : 0;
+        const buf = (!isHubNode(node) && !isHomeNode(node) && node._boundaryRole !== 'tripEnd' && locations.length > 0) ? paceCfg.bufferMin : 0;
         travel.departureTime = deps.fmt(depTime);
         travel.arrivalTime = deps.fmt(depTime + travel.minutes);
         clock = depTime + travel.minutes + buf;
@@ -884,11 +997,12 @@ async function hydrateSingleDay(day, { prevDayHotel, city, driveMode, paceCfg, h
 
     let arrival = clock;
     // 营业时间按当日日期感知解析，早到 ≤ 45m 顺延至开门，晚到略超则柔性压缩停留
-    const openHours = node._openHours || (isHubNode(node) || isHotelNode(node)
+    const skipHours = isHubNode(node) || isHotelNode(node) || isHomeNode(node) || isBoundaryZero;
+    const openHours = node._openHours || (skipHours
       ? deps.emptyOpenHours('not_parsed')
       : deps.parseOpenTime(node, day.dateISO));
     let actualStay = stay;
-    if (!isHubNode(node) && !isHotelNode(node)) {
+    if (!skipHours) {
       const openMin = deps.toMin(openHours.open);
       const closeMin = deps.toMin(openHours.close);
       if (openMin !== null && arrival < openMin && openMin - arrival <= 45) {
@@ -909,6 +1023,7 @@ async function hydrateSingleDay(day, { prevDayHotel, city, driveMode, paceCfg, h
       isMeal: node._mealFor || null,
       must: Boolean(node._must),
       openHours,
+      boundaryRole: node._boundaryRole || null,
     });
     if (node.isAutoAdded) loc.isAutoAdded = true;
     if (node._stayNote) loc.stayNote = node._stayNote;
@@ -922,7 +1037,7 @@ async function hydrateSingleDay(day, { prevDayHotel, city, driveMode, paceCfg, h
 }
 
 export async function stage5HydrateEdgesWithAmap(stage4, ctx, deps) {
-  const { city, tripMode, pace, homeLocation, warnings } = ctx;
+  const { city, fromCity, tripMode, pace, homeLocation, warnings } = ctx;
   const paceCfg = PACE_CONFIG[pace] || PACE_CONFIG.normal;
   const driveMode = tripMode === 'pureDrive' || tripMode === 'transitPlusRental';
   const { elasticDays, suggestions } = stage4;
@@ -933,17 +1048,20 @@ export async function stage5HydrateEdgesWithAmap(stage4, ctx, deps) {
   for (const day of elasticDays) {
     let hydrated = await hydrateSingleDay(
       day,
-      { prevDayHotel, city, driveMode, paceCfg, homeLocation, warnings },
+      { prevDayHotel, city, fromCity, driveMode, paceCfg, homeLocation, warnings },
       deps
     );
 
-    // 真实路网耗时若把某天撑到过晚（不含酒店 600m 睡眠时长！），自动弹出 1 个非必去点并重算该天
-    const lastActive = [...hydrated.locations].reverse().find((l) => l.type !== 'hotel' && l.transport?.scope !== 'intercity');
+    // 真实路网耗时若把某天撑到过晚（不含夜宿酒店 600m 睡眠时长！），自动弹出 1 个非必去点并重算该天
+    const lastActive = [...hydrated.locations].reverse().find((l) => l.type !== 'hotel' && l.type !== 'home' && l.transport?.scope !== 'intercity');
     const lastActiveEnd = lastActive ? deps.toMin(lastActive.leaveTime) : null;
-    const rawEndClock = hydrated.locations.length && hydrated.locations[hydrated.locations.length - 1].type === 'hotel'
-      ? (hydrated.finalClock - 600)
-      : hydrated.finalClock;
-    const overflowLimit = day.hasReturnHub ? 24 * 60 + 30 : 22 * 60 + 30;
+    const tailLoc = hydrated.locations[hydrated.locations.length - 1];
+    const isNightStayTail = tailLoc && tailLoc.type === 'hotel' && tailLoc.boundaryRole !== 'dayStart';
+    const rawEndClock = isNightStayTail ? (hydrated.finalClock - 600) : hydrated.finalClock;
+    const hasFullDayPark = day.nodes.some((n) => deps.isFullDayAnchor(n) || n._isFullDay);
+    const overflowLimit = day.hasReturnHub
+      ? 24 * 60 + 30
+      : (hasFullDayPark ? 23 * 60 : 22 * 60 + 30);
     const effectiveEnd = Math.max(rawEndClock, lastActiveEnd ?? 0);
     if (effectiveEnd > overflowLimit) {
       const remIdx = [...day.nodes]
@@ -964,16 +1082,16 @@ export async function stage5HydrateEdgesWithAmap(stage4, ctx, deps) {
         warnings.push(`第${day.dayIndex + 1}天实时路网耗时偏长，已将「${removed.name}」移入备选（可手动加回）`);
         hydrated = await hydrateSingleDay(
           day,
-          { prevDayHotel, city, driveMode, paceCfg, homeLocation, warnings },
+          { prevDayHotel, city, fromCity, driveMode, paceCfg, homeLocation, warnings },
           deps
         );
       }
     }
 
-    // 记录当晚酒店节点供下一天首段线实时算路衔接
+    // 记录当晚入住酒店节点（排除次晨 dayStart 镜像）供下一天首段线实时算路衔接
     for (let i = hydrated.locations.length - 1; i >= 0; i--) {
       const l = hydrated.locations[i];
-      if (l.type === 'hotel' && Number.isFinite(l.longitude) && Number.isFinite(l.latitude)) {
+      if (l.type === 'hotel' && l.boundaryRole !== 'dayStart' && Number.isFinite(l.longitude) && Number.isFinite(l.latitude)) {
         prevDayHotel = { lng: l.longitude, lat: l.latitude, city: l.city || city, name: l.name };
         break;
       }

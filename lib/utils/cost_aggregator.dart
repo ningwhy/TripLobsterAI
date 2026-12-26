@@ -105,6 +105,8 @@ class CostAggregator {
     var missing = 0;
 
     for (final loc in day.locations) {
+      // 日初出发/行程终点镜像节点（boundaryRole: dayStart/tripEnd）绝不重复计费
+      if (loc.isBoundaryMirror) continue;
       // 【手填优先，且必须在 `supports()` 之前】
       //
       // 位置是有意的，且**不能挪到 supports() 之后**：

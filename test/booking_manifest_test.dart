@@ -166,5 +166,47 @@ void main() {
       expect(arrLoc.voucherCode, '12306-EC99');
       expect(arrLoc.manualCost, 980);
     });
+
+    test('次晨 dayStart 酒店出发镜像节点不重复生成订单、不双计金额', () {
+      final trip = buildSampleTrip();
+      // 在 Day 2 头部插入 Day 1 酒店的 dayStart 出发镜像（stay=0）
+      trip.days[1].locations.insert(
+        0,
+        Location(
+          id: 'h1-morning',
+          name: '那香海温德姆花园酒店',
+          address: '环海路',
+          city: '威海',
+          type: LocationType.hotel,
+          stayMinutes: 0,
+          boundaryRole: 'dayStart',
+          manualCost: 9999, // 即使误填也必须被 CostAggregator 跳过
+          isAutoAdded: true,
+        ),
+      );
+      // 在 Day 3 头部插入 Day 2 酒店的 dayStart 出发镜像
+      trip.days[2].locations.insert(
+        0,
+        Location(
+          id: 'h2-morning',
+          name: '那香海温德姆花园酒店',
+          address: '环海路',
+          city: '威海',
+          type: LocationType.hotel,
+          stayMinutes: 0,
+          boundaryRole: 'dayStart',
+          isAutoAdded: true,
+        ),
+      );
+
+      final m = BookingManifestBuilder.build(trip);
+      expect(m.hotels.length, 2);
+      expect(m.hotels.first.nights, 2);
+      expect(m.hotels.last.nights, 1);
+
+      const src = AmapReferencePriceSource();
+      final d2Cost = CostAggregator.aggregateDay(trip.days[1], trip, const {}, src);
+      expect(d2Cost.low, 0);
+    });
   });
 }

@@ -307,6 +307,10 @@ class _AiPlanPageState extends State<AiPlanPage> {
       try {
         final originText = _originController.text.trim();
         final fromCity = originText.isNotEmpty ? originText : provider.homeLocation?.city;
+        final home = provider.homeLocation;
+        final homeCity = (home?.city ?? '').replaceAll(RegExp(r'(市|地区|自治州)$'), '').trim();
+        final fromClean = (fromCity ?? '').replaceAll(RegExp(r'(市|地区|自治州)$'), '').trim();
+        final passHome = home != null && (fromClean.isEmpty || homeCity == fromClean);
         final result = await ApiClient.generatePlan(
           city: city,
           days: _days,
@@ -318,6 +322,7 @@ class _AiPlanPageState extends State<AiPlanPage> {
           description: _descController.text.trim(),
           fromCity: fromCity,
           roundTrip: _roundTrip,
+          homeLocation: passHome ? home.toJson() : null,
           adults: _adults,
           children: _children,
           rooms: _rooms,
@@ -518,6 +523,7 @@ class _AiPlanPageState extends State<AiPlanPage> {
                 .toList(),
             holidayName: loc['holidayName'] as String?,
             holidayStatus: loc['holidayStatus'] as String?,
+            boundaryRole: loc['boundaryRole'] as String?,
             experienceNote: _matchImportedExperience(locName),
           );
         }).toList(),

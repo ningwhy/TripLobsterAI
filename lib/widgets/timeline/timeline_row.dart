@@ -64,7 +64,9 @@ class TimelineRow extends StatelessWidget {
 
   /// 圆点语义色：景点蓝 / 出发到家绿 / 酒店橙 / 交通灰蓝
   static Color dotColorOf(Location loc, {required bool isTripStart}) {
-    if (isTripStart || loc.type == LocationType.home) return PreviewColors.green;
+    if (isTripStart || loc.isDayStartAnchor || loc.isTripEndAnchor || loc.type == LocationType.home) {
+      return PreviewColors.green;
+    }
     switch (loc.type) {
       case LocationType.hotel:
         return PreviewColors.orange;

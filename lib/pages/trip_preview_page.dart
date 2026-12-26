@@ -911,12 +911,40 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
   }
 
   Future<void> _switchHotel(Location loc, Map<String, dynamic> cand) async {
-    loc.name = cand['name']?.toString() ?? loc.name;
-    loc.address = cand['address']?.toString() ?? loc.address;
-    loc.latitude = (cand['latitude'] as num?)?.toDouble() ?? loc.latitude;
-    loc.longitude = (cand['longitude'] as num?)?.toDouble() ?? loc.longitude;
-    loc.cost = cand['cost']?.toString() ?? loc.cost;
-    _persistDays(_days);
+    final days = _days;
+    final newName = cand['name']?.toString() ?? loc.name;
+    final newAddr = cand['address']?.toString() ?? loc.address;
+    final newLat = (cand['latitude'] as num?)?.toDouble() ?? loc.latitude;
+    final newLng = (cand['longitude'] as num?)?.toDouble() ?? loc.longitude;
+    final newCost = cand['cost']?.toString() ?? loc.cost;
+
+    loc.name = newName;
+    loc.address = newAddr;
+    loc.latitude = newLat;
+    loc.longitude = newLng;
+    loc.cost = newCost;
+
+    // 住宿铰链跨天联动：切换第 k 晚酒店时，自动同步第 k+1 天头部的 dayStart 出发镜像酒店
+    var syncedNextDay = false;
+    for (var di = 0; di < days.length; di++) {
+      if (days[di].locations.any((l) => l.id == loc.id)) {
+        if (di + 1 < days.length && days[di + 1].locations.isNotEmpty) {
+          final nextFirst = days[di + 1].locations.first;
+          if (nextFirst.isDayStartAnchor && nextFirst.type == LocationType.hotel) {
+            nextFirst.name = newName;
+            nextFirst.address = newAddr;
+            nextFirst.latitude = newLat;
+            nextFirst.longitude = newLng;
+            nextFirst.city = loc.city ?? nextFirst.city;
+            nextFirst.cost = newCost;
+            syncedNextDay = true;
+          }
+        }
+        break;
+      }
+    }
+
+    _persistDays(days);
     await context.read<TripProvider>().updateTrip(widget.trip);
     if (!mounted) return;
     setState(() {
@@ -925,7 +953,9 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
     });
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
-        content: const Text('已切换酒店，可一键重算次日出发交通时长'),
+        content: Text(
+          syncedNextDay ? '已切换酒店并同步次日出发起点，可一键重算路线' : '已切换酒店，可一键重算次日出发交通时长',
+        ),
         action: SnackBarAction(label: '立即重算', onPressed: _recalcSchedule),
       ),
     );

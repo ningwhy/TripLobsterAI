@@ -640,10 +640,10 @@ DayCheckResult checkItineraryDay(TripDay day) {
       }
     }
 
-    // CH-05 停留异常（P1，阈值为产品判断）
+    // CH-05 停留异常（P1，阈值为产品判断；日初出发/行程终点镜像节点 stay=0 属正常分界锚点）
     final stay = loc.stayMinutes;
     if (stay != null) {
-      if (stay <= 0) {
+      if (stay <= 0 && !loc.isBoundaryMirror) {
         issues.add(
           ItineraryIssue(
             code: ItineraryIssueCode.ch05InvalidStay,
@@ -936,7 +936,8 @@ List<int?> _unwrapSourceArrivals(List<ItinerarySlot> slots) {
 ///
 /// 因此：忽略酒店自身的 `sourceWrapped`，也不把酒店停留计入累计日终；
 /// 但酒店**到达时刻**若已超过 24:00，仍会由累计日终触发 CH-04。
-bool _isOvernightBoundary(Location loc) => loc.type == LocationType.hotel;
+bool _isOvernightBoundary(Location loc) =>
+    (loc.type == LocationType.hotel && !loc.isDayStartAnchor) || loc.isTripEndAnchor;
 
 String _typeLabel(LocationType type) => switch (type) {
       LocationType.attraction => '景点',
