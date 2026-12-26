@@ -593,6 +593,16 @@ class Transport {
   /// 注：generate 管线不产出 isFixed/estimated（恒 null）→ UI 用 flightNumber 空值辅助判「估算占位」
   bool? estimated;
 
+  // ---- 五段式流水线：高德实时路径详情（全部**进** toJson/fromJson，不参与 CostAggregator）----
+  /// 实时路线摘要（如「地铁11号线(徐家汇→迪士尼 · 11站) · 步行646m · 票价¥5」或「途经 S32申嘉湖高速 · 过路费¥9」）
+  String? routeSummary;
+  /// 步行接驳距离（米）
+  int? walkingMeters;
+  /// 公交/地铁参考票价（元；仅展示在路线胶囊，绝不混入 Transport.price 计价口径）
+  num? transitCost;
+  /// 同段打车预估价（元；仅展示在路线胶囊，绝不混入 Transport.price 计价口径）
+  num? taxiCost;
+
   Transport({
     String? id,
     required this.type,
@@ -605,6 +615,10 @@ class Transport {
     this.price,
     this.isFixed,
     this.estimated,
+    this.routeSummary,
+    this.walkingMeters,
+    this.transitCost,
+    this.taxiCost,
   }) : id = id ?? const Uuid().v4();
 
   bool get isIntercity => scope == TransportScope.intercity;
@@ -655,6 +669,11 @@ class Transport {
     'price': price,
     'isFixed': isFixed,
     'estimated': estimated,
+    // 五段式流水线：高德实时路径详情
+    'routeSummary': routeSummary,
+    'walkingMeters': walkingMeters,
+    'transitCost': transitCost,
+    'taxiCost': taxiCost,
   };
 
   factory Transport.fromJson(Map<String, dynamic> json) => Transport(
@@ -670,6 +689,11 @@ class Transport {
     price: json['price'] as num?,
     isFixed: json['isFixed'] as bool?,
     estimated: json['estimated'] as bool?,
+    // 五段式流水线：高德实时路径详情（旧数据缺键一律 null）
+    routeSummary: json['routeSummary'] as String?,
+    walkingMeters: (json['walkingMeters'] as num?)?.round(),
+    transitCost: json['transitCost'] as num?,
+    taxiCost: json['taxiCost'] as num?,
   );
 }
 

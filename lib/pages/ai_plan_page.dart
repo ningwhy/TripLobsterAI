@@ -445,6 +445,10 @@ class _AiPlanPageState extends State<AiPlanPage> {
       price: t['price'] as num?,
       isFixed: t['isFixed'] as bool?,
       estimated: t['estimated'] as bool?,
+      routeSummary: t['routeSummary'] as String?,
+      walkingMeters: (t['walkingMeters'] as num?)?.round(),
+      transitCost: t['transitCost'] as num?,
+      taxiCost: t['taxiCost'] as num?,
     );
   }
 
@@ -494,6 +498,7 @@ class _AiPlanPageState extends State<AiPlanPage> {
             transportMinutes: loc['transportMinutes'],
             openTime: loc['openTime'],
             closeTime: loc['closeTime'],
+            isAutoAdded: loc['isAutoAdded'] == true,
             hotelCandidates: (loc['hotelCandidates'] as List?)
                 ?.map((e) => Map<String, dynamic>.from(e as Map))
                 .toList(),
@@ -1626,6 +1631,7 @@ class _AiPlanPageState extends State<AiPlanPage> {
                         final tr = loc['transport'] is Map ? Map<String, dynamic>.from(loc['transport'] as Map) : null;
                         final isIntercity = tr?['scope'] == 'intercity';
                         final stayNote = loc['stayNote']?.toString() ?? '';
+                        final routeSummary = (tr?['routeSummary'] as String?)?.trim() ?? '';
                         return ListTile(
                           dense: true,
                           leading: Container(
@@ -1666,8 +1672,9 @@ class _AiPlanPageState extends State<AiPlanPage> {
                           subtitle: Text(
                             '${loc['arrivalTime'] ?? ''} → ${loc['leaveTime'] ?? ''}'
                             '${isIntercity ? ' · 跨城班次 ${tr?['departureTime'] ?? ''}→${tr?['arrivalTime'] ?? ''}' : ''}'
-                            '${loc['city'] != null && (loc['city'] as String).isNotEmpty ? ' · ${loc['city']}' : ''}',
-                            style: const TextStyle(fontSize: 11, color: OctopusColors.sub),
+                            '${routeSummary.isNotEmpty ? '\n↳ $routeSummary' : ''}'
+                            '${routeSummary.isEmpty && loc['city'] != null && (loc['city'] as String).isNotEmpty ? ' · ${loc['city']}' : ''}',
+                            style: const TextStyle(fontSize: 11, color: OctopusColors.sub, height: 1.35),
                           ),
                         );
                       }).toList(),

@@ -118,6 +118,18 @@ class TransportConnector extends StatelessWidget {
                       style: const TextStyle(fontSize: 11, color: PreviewColors.sub, fontWeight: FontWeight.w500),
                     ),
                   ],
+                  if (t.routeSummary != null && t.routeSummary!.trim().isNotEmpty) ...[
+                    const SizedBox(height: 2),
+                    Text(
+                      t.routeSummary!.trim(),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 10.5,
+                        color: locked ? OctopusColors.primaryInk.withValues(alpha: 0.85) : const Color(0xFFB54959),
+                      ),
+                    ),
+                  ],
                 ],
               ),
             ),
@@ -157,32 +169,70 @@ class TransportConnector extends StatelessWidget {
       final km = t.distance! > 200 ? t.distance! / 1000.0 : t.distance!;
       parts.add('${km.toStringAsFixed(km >= 10 ? 0 : 1)}km');
     }
+    final summary = (t.routeSummary ?? '').trim();
+    final timeSpan = (t.departureTime != null &&
+            t.departureTime!.isNotEmpty &&
+            t.arrivalTime != null &&
+            t.arrivalTime!.isNotEmpty)
+        ? '${t.departureTime}→${t.arrivalTime}'
+        : '';
 
     return Align(
       alignment: Alignment.centerLeft,
       child: GestureDetector(
         onTap: onTap,
         child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
           decoration: BoxDecoration(
             color: Colors.white,
-            borderRadius: BorderRadius.circular(999),
+            borderRadius: BorderRadius.circular(summary.isNotEmpty ? 12 : 999),
             border: Border.all(color: OctopusColors.cardLine),
           ),
-          child: Row(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
             children: [
-              Text(
-                parts.join(' · '),
-                style: const TextStyle(
-                  fontSize: 10.5,
-                  fontWeight: FontWeight.w600,
-                  color: PreviewColors.sub,
-                ),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Flexible(
+                    child: Text(
+                      parts.join(' · '),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w700,
+                        color: OctopusColors.ink,
+                      ),
+                    ),
+                  ),
+                  if (timeSpan.isNotEmpty) ...[
+                    const SizedBox(width: 6),
+                    Text(
+                      timeSpan,
+                      style: const TextStyle(fontSize: 10, color: PreviewColors.dim),
+                    ),
+                  ],
+                  if (onTap != null) ...[
+                    const SizedBox(width: 4),
+                    const Icon(Icons.edit_outlined, size: 11, color: PreviewColors.dim),
+                  ],
+                ],
               ),
-              if (onTap != null) ...[
-                const SizedBox(width: 3),
-                const Icon(Icons.edit_outlined, size: 11, color: PreviewColors.dim),
+              if (summary.isNotEmpty) ...[
+                const SizedBox(height: 2),
+                Text(
+                  summary,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 10.5,
+                    height: 1.3,
+                    color: OctopusColors.primaryInk,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
               ],
             ],
           ),

@@ -858,6 +858,31 @@ export async function recalcTrip(input, { travelFn = null } = {}) {
     return t;
   });
 
+  const EDGE_MODE_TYPE = {
+    walk: 'walk',
+    transit: 'transit',
+    subway: 'subway',
+    bus: 'bus',
+    taxi: 'taxi',
+    drive: 'selfDrive',
+    selfDrive: 'selfDrive',
+  };
+  const buildEdgeTransport = (t, depMin, arrMin) => {
+    const typeKey = t.subMode || mode;
+    return {
+      type: EDGE_MODE_TYPE[typeKey] || (mode === 'drive' ? 'selfDrive' : 'transit'),
+      scope: 'intraCity',
+      durationMinutes: t.minutes,
+      distance: Math.round((t.km || 0) * 1000),
+      departureTime: Number.isFinite(depMin) ? fmt(depMin) : null,
+      arrivalTime: Number.isFinite(arrMin) ? fmt(arrMin) : null,
+      routeSummary: t.routeSummary ?? null,
+      walkingMeters: t.walkingMeters ?? null,
+      transitCost: t.transitCost ?? null,
+      taxiCost: t.taxiCost ?? null,
+    };
+  };
+
   let prevDayHotel = null;
   let tripChained = false;
   for (const day of trip.days) {
@@ -871,7 +896,7 @@ export async function recalcTrip(input, { travelFn = null } = {}) {
         if (t) {
           first.transportMinutes = t.minutes;
           first.transportMode = mode;
-          first.transport = { type: mode === 'drive' ? 'selfDrive' : 'transit', scope: 'intraCity', durationMinutes: t.minutes, distance: Math.round((t.km || 0) * 1000) };
+          first.transport = buildEdgeTransport(t, 540, 540 + t.minutes);
           first.arrivalTime = fmt(540 + t.minutes);
           tripChained = true;
         }
@@ -879,23 +904,35 @@ export async function recalcTrip(input, { travelFn = null } = {}) {
     }
     let prev = null;
     for (const loc of day.locations) {
-      // 跨城枢纽块不动（判据用稳定字段：客户端序列化可能丢 _intercity 下划线字段）
-      if (loc.type === 'transport' && (loc._intercity || loc.transport?.scope === 'intercity')) { prev = loc; continue; }
+      // 跨城枢纽块不动（若用户已锁定真实班次 arrivalTime，以它作为后续顺推新锚点）
+      if (loc.type === 'transport' && (loc._intercity || loc.transport?.scope === 'intercity')) {
+        if (loc.transport?.isFixed === true && loc.transport?.arrivalTime) {
+          const stay = Math.max(15, parseInt(loc.stayMinutes, 10) || 45);
+          loc.arrivalTime = loc.transport.arrivalTime;
+          loc.leaveTime = fmt(toMin(loc.arrivalTime) + stay);
+        }
+        prev = loc;
+        continue;
+      }
       const stay = Math.max(15, parseInt(loc.stayMinutes, 10) || 90);
       loc.stayMinutes = stay;
+      let segResult = null;
       if (prev) {
-        const t = await doTravel(prev, loc);
-        if (t) {
-          loc.transportMinutes = t.minutes;
-          loc.transportMode = mode; // 以用户出行为准（segmentMinutes 估算兜底会返回 transit/walk，不能代表自驾意图）
-          loc.transport = { type: mode === 'drive' ? 'selfDrive' : 'transit', scope: 'intraCity', durationMinutes: t.minutes, distance: Math.round((t.km || 0) * 1000) };
+        segResult = await doTravel(prev, loc);
+        if (segResult) {
+          loc.transportMinutes = segResult.minutes;
+          loc.transportMode = mode; // 以用户出行为准
         } else {
           warnings.push(`「${loc.name}」缺少坐标，未能重算与前一站的交通时间`);
         }
       }
+      const depMin = prev ? toMin(prev.leaveTime) : null;
       const arrival = prev && loc.transportMinutes != null
-        ? toMin(prev.leaveTime) + loc.transportMinutes
+        ? depMin + loc.transportMinutes
         : (toMin(loc.arrivalTime) || 540); // 首站无有效时间（含 '00:00' 占位）默认 9:00
+      if (segResult) {
+        loc.transport = buildEdgeTransport(segResult, depMin, arrival);
+      }
       loc.arrivalTime = fmt(arrival);
       loc.leaveTime = fmt(arrival + stay);
       const closeMin = toMin(loc.closeTime);

@@ -133,6 +133,26 @@ class LocationCard extends StatelessWidget {
                     style: PreviewText.cardName,
                   ),
                 ),
+                if (loc.isAutoAdded) ...[
+                  const SizedBox(width: 6),
+                  const DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: Color(0xFFEEF0FF),
+                      borderRadius: BorderRadius.all(Radius.circular(5)),
+                    ),
+                    child: Padding(
+                      padding: EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+                      child: Text(
+                        '系统枢纽',
+                        style: TextStyle(
+                          fontSize: 9.5,
+                          fontWeight: FontWeight.w600,
+                          color: Color(0xFF5B58D6),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
                 if (chip != null) ...[
                   const SizedBox(width: 6),
                   Container(

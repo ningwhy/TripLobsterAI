@@ -59,7 +59,7 @@ async function amapCallInternal(path, params) {
   }
   q.set('key', key);
   const url = `${AMAP_BASE}${path}?${q.toString()}`;
-  const cacheable = path.includes('/place/') || path.includes('/geocode/');
+  const cacheable = path.includes('/place/') || path.includes('/geocode/') || path.includes('/direction/');
   const ck = path + '?' + q.toString().replace(/key=[^&]+/, 'key=*');
   if (cacheable) {
     const hit = cache.get(ck);

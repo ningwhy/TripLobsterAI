@@ -1244,14 +1244,14 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
       text: (existing?.durationMinutes ?? loc.transportMinutes ?? 30).toString(),
     );
 
-    final intercityTypes = const [
+    const intercityTypes = [
       TransportType.flight,
       TransportType.highSpeedTrain,
       TransportType.train,
       TransportType.bus,
       TransportType.ship,
     ];
-    final intraTypes = const [
+    const intraTypes = [
       TransportType.taxi,
       TransportType.subway,
       TransportType.transit,
@@ -1416,6 +1416,11 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
       price: existing?.price,
       isFixed: isLocked ? true : existing?.isFixed,
       estimated: isLocked ? false : existing?.estimated,
+      // 手动改交通线后清空过期的高德路线摘要，重算后刷新最新实时路线
+      routeSummary: null,
+      walkingMeters: null,
+      transitCost: null,
+      taxiCost: null,
     );
     if (computedDur != null) loc.transportMinutes = computedDur;
     if (isLocked && arr.isNotEmpty) loc.arrivalTime = arr;
