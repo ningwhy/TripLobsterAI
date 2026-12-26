@@ -9,8 +9,8 @@ import '../theme/app_colors.dart';
 import 'location_search_page.dart';
 import 'trip_preview_page.dart';
 
-/// P0-2 AI 智能行程生成
-/// 交互原则（AI 副驾）：AI 给建议，用户做决策 —— 生成后先预览，可采纳后继续手动编辑
+/// P0-2 AI 智能行程生成（单城深度游 + 多城走廊环线 + 攻略经验一键提取）
+/// 交互原则（AI 副驾）：AI 给建议，用户做决策 —— 生成后先预览，可一键加回被收紧景点，采纳后继续精细编辑
 class AiPlanPage extends StatefulWidget {
   final String? initialCity;
 
@@ -18,6 +18,13 @@ class AiPlanPage extends StatefulWidget {
 
   @override
   State<AiPlanPage> createState() => _AiPlanPageState();
+}
+
+class _CorridorStopCity {
+  final String name;
+  bool isWaypoint; // true = 过路城（只玩2-3h不过夜），false = 过夜城
+
+  _CorridorStopCity({required this.name, this.isWaypoint = false});
 }
 
 class _AiPlanPageState extends State<AiPlanPage> {
@@ -31,12 +38,26 @@ class _AiPlanPageState extends State<AiPlanPage> {
   ];
 
   final _cityController = TextEditingController();
+  final _originController = TextEditingController();
+  final _addStopController = TextEditingController();
   final _mustController = TextEditingController();
   final _descController = TextEditingController();
+
   DateTime _startDate = DateTime.now().add(const Duration(days: 14));
   int _days = 3;
   String _pace = 'normal';
   final Set<String> _selectedInterests = {'nature', 'culture'};
+
+  // 多城走廊规划开关与参数
+  bool _isCorridorMode = false;
+  final List<_CorridorStopCity> _corridorCities = [];
+  bool _roundTrip = true;
+  bool _ev = false;
+
+  // 从粘贴攻略提取出的实用经验贴士（采纳时自动挂载到匹配地点或首站备注）
+  List<String> _importedExperienceNotes = [];
+  // 用户在预览阶段勾选加回的被裁剪候选景点
+  final Set<int> _restoredSuggestionIndices = {};
 
   bool _generating = false;
   Map<String, dynamic>? _result;
@@ -55,55 +76,311 @@ class _AiPlanPageState extends State<AiPlanPage> {
     if (widget.initialCity != null && widget.initialCity!.isNotEmpty) {
       _cityController.text = widget.initialCity!;
     }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final homeCity = context.read<TripProvider>().homeLocation?.city;
+      if (homeCity != null && homeCity.isNotEmpty && _originController.text.isEmpty) {
+        _originController.text = homeCity;
+      }
+    });
   }
 
   @override
   void dispose() {
     _cityController.dispose();
+    _originController.dispose();
+    _addStopController.dispose();
     _mustController.dispose();
     _descController.dispose();
     super.dispose();
   }
 
+  void _addCorridorCitiesFromInput(String raw) {
+    final names = raw
+        .split(RegExp(r'[,，、→\-\s]+'))
+        .map((s) => s.trim())
+        .where((s) => s.isNotEmpty)
+        .toList();
+    if (names.isEmpty) return;
+    setState(() {
+      for (final n in names) {
+        if (_corridorCities.length >= 8) break;
+        if (!_corridorCities.any((c) => c.name == n)) {
+          _corridorCities.add(_CorridorStopCity(name: n));
+        }
+      }
+      _addStopController.clear();
+    });
+  }
+
+  Future<void> _openImportNotesSheet() async {
+    final notesCtrl = TextEditingController();
+    String? sheetErr;
+    var parsing = false;
+
+    final parsed = await showModalBottomSheet<Map<String, dynamic>>(
+      context: context,
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheetState) {
+          return Padding(
+            padding: EdgeInsets.fromLTRB(
+              20,
+              18,
+              20,
+              MediaQuery.of(ctx).viewInsets.bottom + 20,
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Row(
+                  children: [
+                    Icon(Icons.auto_fix_high_rounded, color: AppColors.primary, size: 20),
+                    SizedBox(width: 8),
+                    Text(
+                      '粘贴攻略 / 游记自动提取',
+                      style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                const Text(
+                  '把小红书、公众号或群聊里的攻略文字粘贴进来，自动识别城市路线、天数、必去点与避坑经验。',
+                  style: TextStyle(fontSize: 12, color: AppColors.textSub, height: 1.4),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: notesCtrl,
+                  maxLines: 6,
+                  decoration: InputDecoration(
+                    hintText: '例如：国庆从北京开电车带娃去威海6天，路过潍坊吃肉火烧，必去【刘公岛】【那香海】，注意博物馆要提前预约…',
+                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                    filled: true,
+                    fillColor: AppColors.cardPlain,
+                  ),
+                ),
+                if (sheetErr != null) ...[
+                  const SizedBox(height: 8),
+                  Text(sheetErr!, style: const TextStyle(fontSize: 12, color: Colors.red)),
+                ],
+                const SizedBox(height: 14),
+                SizedBox(
+                  width: double.infinity,
+                  child: ElevatedButton.icon(
+                    onPressed: parsing
+                        ? null
+                        : () async {
+                            final raw = notesCtrl.text.trim();
+                            if (raw.isEmpty) {
+                              setSheetState(() => sheetErr = '请先粘贴攻略文本');
+                              return;
+                            }
+                            setSheetState(() {
+                              parsing = true;
+                              sheetErr = null;
+                            });
+                            try {
+                              final res = await ApiClient.parseTravelNotes(raw);
+                              if (ctx.mounted) Navigator.pop(ctx, res);
+                            } on ApiException catch (e) {
+                              setSheetState(() {
+                                parsing = false;
+                                sheetErr = e.message;
+                              });
+                            } catch (e) {
+                              setSheetState(() {
+                                parsing = false;
+                                sheetErr = '提取失败，请检查网络连接';
+                              });
+                            }
+                          },
+                    icon: parsing
+                        ? const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                          )
+                        : const Icon(Icons.bolt_rounded, size: 18),
+                    label: Text(parsing ? '正在解析攻略…' : '提取路线与经验'),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: AppColors.primary,
+                      foregroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(vertical: 14),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          );
+        },
+      ),
+    );
+    notesCtrl.dispose();
+    if (parsed == null || !mounted) return;
+
+    final cities = (parsed['cities'] as List? ?? const []).map((e) => e.toString()).where((s) => s.isNotEmpty).toList();
+    final waypoints = (parsed['waypointCities'] as List? ?? const []).map((e) => e.toString()).toSet();
+    final mustVisit = (parsed['mustVisit'] as List? ?? const []).map((e) => e.toString()).where((s) => s.isNotEmpty).toList();
+    final expNotes = (parsed['experienceNotes'] as List? ?? const []).map((e) => e.toString()).where((s) => s.isNotEmpty).toList();
+    final interests = (parsed['interests'] as List? ?? const []).map((e) => e.toString()).toList();
+    final days = (parsed['days'] as num?)?.round();
+    final pace = parsed['pace'] as String?;
+    final mode = parsed['tripMode'] as String?;
+    final isEv = parsed['ev'] == true;
+
+    setState(() {
+      if (days != null && days >= 1 && days <= 15) _days = days;
+      if (pace != null && ['relaxed', 'normal', 'packed'].contains(pace)) _pace = pace;
+      if (mode != null) {
+        _tripMode = TripMode.values.firstWhere((e) => e.name == mode, orElse: () => _tripMode);
+      }
+      if (isEv) {
+        _ev = true;
+        if (_tripMode == TripMode.pureTransit) _tripMode = TripMode.pureDrive;
+      }
+      if (interests.isNotEmpty) {
+        _selectedInterests.addAll(interests);
+      }
+      if (mustVisit.isNotEmpty) {
+        _mustController.text = mustVisit.take(5).join('、');
+      }
+      _importedExperienceNotes = expNotes;
+
+      if (cities.length >= 2) {
+        _isCorridorMode = true;
+        final homeCity = context.read<TripProvider>().homeLocation?.city ?? '';
+        if (_originController.text.trim().isEmpty) {
+          _originController.text = homeCity.isNotEmpty ? homeCity : cities.first;
+        }
+        final originClean = _originController.text.trim().replaceAll('市', '');
+        final stopList = cities
+            .where((c) => c.replaceAll('市', '') != originClean)
+            .take(8)
+            .map((c) => _CorridorStopCity(name: c, isWaypoint: waypoints.contains(c)))
+            .toList();
+        if (stopList.isNotEmpty) {
+          _corridorCities
+            ..clear()
+            ..addAll(stopList);
+        }
+      } else if (cities.length == 1) {
+        _isCorridorMode = false;
+        _cityController.text = cities.first;
+      }
+    });
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          '已提取 ${cities.length} 个城市、${mustVisit.length} 个必去点、${expNotes.length} 条实用经验',
+        ),
+      ),
+    );
+  }
+
   Future<void> _generate() async {
-    final city = _cityController.text.trim();
-    if (city.isEmpty) {
-      setState(() => _error = '请填写目的地城市');
+    final provider = context.read<TripProvider>();
+    final mustList = _mustController.text
+        .split(RegExp(r'[,，、\s]+'))
+        .where((e) => e.trim().isNotEmpty)
+        .take(5)
+        .toList();
+
+    if (!_isCorridorMode) {
+      final city = _cityController.text.trim();
+      if (city.isEmpty) {
+        setState(() => _error = '请填写目的地城市');
+        return;
+      }
+      setState(() {
+        _generating = true;
+        _error = null;
+        _result = null;
+        _restoredSuggestionIndices.clear();
+      });
+      try {
+        final result = await ApiClient.generatePlan(
+          city: city,
+          days: _days,
+          startDate: DateFormat('yyyy-MM-dd').format(_startDate),
+          pace: _pace,
+          interests: _selectedInterests.toList(),
+          tripMode: _tripMode.name,
+          intercityVehicle: _intercityVehicle,
+          description: _descController.text.trim(),
+          fromCity: provider.homeLocation?.city,
+          adults: _adults,
+          children: _children,
+          rooms: _rooms,
+          roomType: _roomType?.name,
+          budget: _budget,
+          mustVisit: mustList,
+        );
+        setState(() => _result = result);
+      } on ApiException catch (e) {
+        setState(() => _error = e.message);
+      } catch (_) {
+        setState(() => _error = '生成失败，请稍后再试');
+      } finally {
+        setState(() => _generating = false);
+      }
       return;
     }
+
+    // 多城走廊规划分支（POST /api/planner/corridor）
+    if (_addStopController.text.trim().isNotEmpty) {
+      _addCorridorCitiesFromInput(_addStopController.text);
+    }
+    final origin = _originController.text.trim().isNotEmpty
+        ? _originController.text.trim()
+        : (provider.homeLocation?.city ?? '').trim();
+    if (origin.isEmpty) {
+      setState(() => _error = '多城走廊模式请填写出发城市（或先设置家的位置）');
+      return;
+    }
+
     setState(() {
       _generating = true;
       _error = null;
       _result = null;
+      _restoredSuggestionIndices.clear();
     });
     try {
-      final provider = context.read<TripProvider>();
-      final result = await ApiClient.generatePlan(
-        city: city,
+      final citiesPayload = _corridorCities
+          .map((c) => <String, dynamic>{
+                'name': c.name,
+                'stopType': c.isWaypoint ? 'waypoint' : 'overnight',
+              })
+          .toList();
+      final result = await ApiClient.generateCorridorPlan(
+        origin: origin,
+        cities: citiesPayload,
         days: _days,
         startDate: DateFormat('yyyy-MM-dd').format(_startDate),
         pace: _pace,
         interests: _selectedInterests.toList(),
         tripMode: _tripMode.name,
+        roundTrip: _roundTrip,
+        ev: _ev,
         intercityVehicle: _intercityVehicle,
         description: _descController.text.trim(),
-        fromCity: provider.homeLocation?.city,
         adults: _adults,
         children: _children,
         rooms: _rooms,
         roomType: _roomType?.name,
         budget: _budget,
-        mustVisit: _mustController.text
-            .split(RegExp(r'[,，、\s]+'))
-            .where((e) => e.trim().isNotEmpty)
-            .take(5)
-            .toList(),
+        mustVisit: mustList,
       );
       setState(() => _result = result);
     } on ApiException catch (e) {
       setState(() => _error = e.message);
-    } catch (e) {
-      setState(() => _error = '生成失败，请稍后再试');
+    } catch (_) {
+      setState(() => _error = '多城走廊生成失败，请稍后再试');
     } finally {
       setState(() => _generating = false);
     }
@@ -122,19 +399,16 @@ class _AiPlanPageState extends State<AiPlanPage> {
       MaterialPageRoute(builder: (_) => TripPreviewPage(trip: trip)),
     );
     ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('已采纳 AI 行程，可继续手动调整每个地点')),
+      const SnackBar(content: Text('已采纳 AI 行程，可在时间线中随时调整并一键重算')),
     );
   }
 
-  /// 服务端 cost 可能是字符串（"300-500" / "544.00"）也可能是空数组（实测酒店/景点为 []）。
-  /// 空数组/非字符串 → null，避免把 "[]" 当成价格。
   String? _costString(dynamic raw) {
     if (raw is String) return raw.isEmpty ? null : raw;
     if (raw is num) return raw.toString();
     return null;
   }
 
-  /// 必去点命中：按用户在"必去点"输入框里填的名称做包含匹配（客户端维护，不依赖服务端 _must）
   bool _isMustVisit(String name) {
     final keys = _mustController.text
         .split(RegExp(r'[,，、;；\s]+'))
@@ -145,13 +419,8 @@ class _AiPlanPageState extends State<AiPlanPage> {
     return keys.any((k) => name.contains(k) || k.contains(name));
   }
 
-  /// 三态布尔：`closedOnThisDate` 只有真正的 bool 才接受，其余一律「未知」。
-  ///
-  /// ⛔ 不得写成 `== true`：那会把 null（未知）折叠成 false（明确开放），
-  ///    正是本次要消除的假阳性来源。
   bool? _readTriState(dynamic raw) => (raw is bool) ? raw : null;
 
-  /// 交通段映射（服务端 planner.js toLocation / multiCity.js 产出）
   Transport? _buildTransport(dynamic raw) {
     if (raw is! Map) return null;
     final t = Map<String, dynamic>.from(raw);
@@ -175,20 +444,19 @@ class _AiPlanPageState extends State<AiPlanPage> {
     );
   }
 
+  /// 为地点匹配导入攻略中的相关经验句
+  String? _matchImportedExperience(String locName) {
+    if (locName.isEmpty || _importedExperienceNotes.isEmpty) return null;
+    for (final note in _importedExperienceNotes) {
+      if (note.contains(locName)) return note;
+    }
+    return null;
+  }
+
   Trip _buildTrip(Map<String, dynamic> result) {
     final tripData = Map<String, dynamic>.from(result['trip'] as Map);
     final now = DateTime.now();
 
-    // 【C-9 取数层】回填 `statsCost`（【裁 2】：它在 `stats` 下、不在 `trip` 下）。
-    //
-    // 本轮**不接** `/api/planner/corridor`，故 `stats.cost` 恒缺失 → 恒为 null，
-    // 与「渲染层零改动」的既有裁决一致（本轮不渲染任何 stats 卡，行为不触发）。
-    // 这里只把**取数链路接通**，使下迭代接上 corridor 时小卡自动亮、无需再改此处。
-    //
-    // ⛔ 缺失/非Map 一律 null：**不估算、不兜底、不编造金额**。
-    // ⛔ 不改`@nonPersisted`、不动 `TripProvider`：`_adopt()` 把 `final trip` 这个
-    //    **从未被序列化的原始对象引用**传给 `TripPreviewPage`，所以本字段能活着进预览页；
-    //    它只在「冷启动后从 `getTrips()` 读回」时才丢失，那是下迭代的另一条触发条件。
     TripCost? statsCost;
     final rawStats = result['stats'];
     if (rawStats is Map) {
@@ -205,8 +473,9 @@ class _AiPlanPageState extends State<AiPlanPage> {
         dayNumber: day['dayNumber'] as int,
         locations: (day['locations'] as List).map((l) {
           final loc = Map<String, dynamic>.from(l as Map);
+          final locName = (loc['name'] ?? '').toString();
           return Location(
-            name: loc['name'] ?? '',
+            name: locName,
             address: loc['address'] ?? '',
             latitude: (loc['latitude'] as num?)?.toDouble(),
             longitude: (loc['longitude'] as num?)?.toDouble(),
@@ -224,47 +493,80 @@ class _AiPlanPageState extends State<AiPlanPage> {
             hotelCandidates: (loc['hotelCandidates'] as List?)
                 ?.map((e) => Map<String, dynamic>.from(e as Map))
                 .toList(),
-            // ---- T02 补映射：把服务端已产出的字段接进模型（缺则保持 null，不编造）----
-            // 注：`arrivalTime`/`leaveTime` **generate 管线确实产出** ——
-            //     `planner.js` 的 `buildDay()` 内部 `clock` 累加出 `arrival`，
-            //     并由 `toLocation(poi, arrival, stay, travel, ...)` 下发（第 1418-1419 行）。
-            //     这里曾有一条「generate 不产出 arrivalTime」的注释，是**错的**，
-            //     它直接导致可执行性校验器被误判为"静默不亮"、白查了一轮。
-            //
-            // ⚠️ 已知行为：服务端 `fmt()` 会 `% 1440`，排过午夜的站会被绕回成次日凌晨
-            //    （真实产物里酒店 24:58 到达下发成 "00:58"）。客户端不把它当绝对分钟数用，
-            //     `ItinerarySlot` 按锚单调展开后才参与比较（见 `_unwrapSourceArrivals`）。
             arrivalTime: loc['arrivalTime'] as String?,
             leaveTime: loc['leaveTime'] as String?,
             rating: (loc['rating'] as num?)?.toDouble(),
             stayNote: loc['stayNote'] as String?,
-            // 酒店参考价原串（高德 biz_ext.cost）；实测酒店/景点该字段为空数组 → 解析后为 null
             cost: _costString(loc['cost']),
-            // 【裁 4】必去点由**客户端**按 mustVisit 名称命中，不读服务端 _must（经 buildDay 后恒 false）
-            fixed: _isMustVisit(loc['name']?.toString() ?? ''),
+            fixed: _isMustVisit(locName),
             transport: _buildTransport(loc['transport']),
-            // ---- T03 补映射：日期感知营业事实（服务端 `toLocation()` 下发）----
-            // ⛔ 这里是「采纳生成结果」的唯一入口，漏一个字段就会让整条
-            //    可执行性校验链路静默失效（卡片永远没提示，用户以为校验过了）。
-            //    缺值一律保持 null —— 不估算、不兜底、不编造营业时间。
             openHoursRaw: loc['openHoursRaw'] as String?,
             lastEntryTime: loc['lastEntryTime'] as String?,
-            // 服务端键 `closedOnThisDate` → 客户端字段 `closedOnDate`（三态）。
             closedOnDate: _readTriState(loc['closedOnThisDate'] ?? loc['closedOnDate']),
             openSegments: (loc['openSegments'] as List?)
                 ?.map(OpenSegment.tryFromJson)
                 .whereType<OpenSegment>()
                 .toList(),
-            // ---- T04 补映射：节假日关系（`toLocation()` 下发，纯展示用）----
-            // 与上面同因：漏映射 → 校验器的 ② 类文案整条静默失效
-            //（节假日无时段时会退化成 ③ 的泛泛提示，用户拿不到"以官方公告为准"）。
-            // 缺值一律保持 null —— 不估算、不兜底、不编造节日名。
             holidayName: loc['holidayName'] as String?,
             holidayStatus: loc['holidayStatus'] as String?,
+            experienceNote: _matchImportedExperience(locName),
           );
         }).toList(),
       );
     }).toList();
+
+    // 若用户在预览页勾选了「加回被收紧的候选景点」，将其加回到对应城市所在天（插在当晚酒店之前）
+    if (_restoredSuggestionIndices.isNotEmpty && rawStats is Map) {
+      final suggestions = (rawStats['suggestions'] as List? ?? const []);
+      for (final idx in _restoredSuggestionIndices) {
+        if (idx < 0 || idx >= suggestions.length) continue;
+        final rawSug = suggestions[idx];
+        if (rawSug is! Map) continue;
+        final sug = Map<String, dynamic>.from(rawSug);
+        final sugCity = (sug['city'] ?? '').toString();
+        final restoredLoc = Location(
+          name: (sug['name'] ?? '').toString(),
+          address: (sug['address'] ?? '').toString(),
+          latitude: (sug['lat'] as num?)?.toDouble() ?? (sug['latitude'] as num?)?.toDouble(),
+          longitude: (sug['lng'] as num?)?.toDouble() ?? (sug['longitude'] as num?)?.toDouble(),
+          city: sugCity.isEmpty ? null : sugCity,
+          type: LocationType.attraction,
+          stayMinutes: 90,
+          rating: (sug['rating'] as num?)?.toDouble(),
+          experienceNote: '已从收紧候选中手动加回，建议点顶栏「重算」校准时间链',
+        );
+
+        TripDay targetDay = days.first;
+        if (sugCity.isNotEmpty) {
+          for (final d in days) {
+            if (d.locations.any((l) => (l.city ?? '').contains(sugCity) || sugCity.contains(l.city ?? '__'))) {
+              targetDay = d;
+              break;
+            }
+          }
+        }
+        final hotelIdx = targetDay.locations.lastIndexWhere((l) => l.type == LocationType.hotel);
+        if (hotelIdx >= 0) {
+          targetDay.locations.insert(hotelIdx, restoredLoc);
+        } else {
+          targetDay.locations.add(restoredLoc);
+        }
+      }
+    }
+
+    // 若有通用导入经验但未命中具体景点名，挂在首日首站 experienceNote 供随时查阅
+    if (_importedExperienceNotes.isNotEmpty && days.isNotEmpty && days.first.locations.isNotEmpty) {
+      final unmatched = _importedExperienceNotes
+          .where((n) => !days.expand((d) => d.locations).any((l) => l.experienceNote == n))
+          .toList();
+      if (unmatched.isNotEmpty) {
+        final first = days.first.locations.first;
+        final joined = unmatched.take(3).join('；');
+        first.experienceNote = first.experienceNote == null
+            ? joined
+            : '${first.experienceNote}；$joined';
+      }
+    }
 
     return Trip(
       name: tripData['name'] ?? 'AI 生成行程',
@@ -292,18 +594,29 @@ class _AiPlanPageState extends State<AiPlanPage> {
     return Scaffold(
       appBar: AppBar(
         title: const Text('AI 帮我规划'),
-        backgroundColor: const Color(0xFFF0F7FF),
+        backgroundColor: AppColors.primarySoft,
+        actions: [
+          if (_result == null && !_generating)
+            TextButton.icon(
+              onPressed: _openImportNotesSheet,
+              icon: const Icon(Icons.content_paste_go_rounded, size: 17, color: AppColors.primary),
+              label: const Text('导入攻略', style: TextStyle(fontSize: 13, color: AppColors.primary)),
+            ),
+        ],
       ),
       body: _generating
-          ? const Center(
+          ? Center(
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  CircularProgressIndicator(color: Color(0xFF4A90D9)),
-                  SizedBox(height: 16),
-                  Text('正在搜索真实景点并规划行程…', style: TextStyle(fontSize: 13, color: Colors.grey)),
-                  SizedBox(height: 4),
-                  Text('地点与路线均来自高德真实数据', style: TextStyle(fontSize: 12, color: Colors.grey)),
+                  const CircularProgressIndicator(color: AppColors.primary),
+                  const SizedBox(height: 16),
+                  Text(
+                    _isCorridorMode ? '正在串联多城走廊、排布住宿与途经点…' : '正在搜索真实景点并规划行程…',
+                    style: const TextStyle(fontSize: 13, color: Colors.grey),
+                  ),
+                  const SizedBox(height: 4),
+                  const Text('地点、路网与节假日营业规则均来自真实数据', style: TextStyle(fontSize: 12, color: Colors.grey)),
                 ],
               ),
             )
@@ -317,37 +630,110 @@ class _AiPlanPageState extends State<AiPlanPage> {
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
+        // 顶部理念 + 粘贴攻略快捷卡
         Container(
           padding: const EdgeInsets.all(14),
           decoration: BoxDecoration(
-            color: const Color(0xFFF0F7FF),
+            color: AppColors.primarySoft,
             borderRadius: BorderRadius.circular(12),
           ),
-          child: const Row(
+          child: Row(
             children: [
-              Icon(Icons.auto_awesome, color: Color(0xFF4A90D9), size: 18),
-              SizedBox(width: 8),
-              Expanded(
+              const Icon(Icons.auto_awesome, color: AppColors.primary, size: 20),
+              const SizedBox(width: 10),
+              const Expanded(
                 child: Text(
-                  '像跟团一样省心：说一句需求，AI 帮你排好每一天。\n所有地点均可预览、可修改、可放弃。',
-                  style: TextStyle(fontSize: 12, color: Color(0xFF336699), height: 1.5),
+                  '像跟团一样省心：支持单城深度游与多城自驾/高铁走廊，或直接粘贴小红书攻略一键转成可执行日程。',
+                  style: TextStyle(fontSize: 12, color: AppColors.primaryInk, height: 1.45),
                 ),
+              ),
+              const SizedBox(width: 8),
+              OutlinedButton(
+                onPressed: _openImportNotesSheet,
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: AppColors.primary,
+                  side: const BorderSide(color: AppColors.primary),
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                  minimumSize: Size.zero,
+                ),
+                child: const Text('粘贴攻略', style: TextStyle(fontSize: 12)),
               ),
             ],
           ),
         ),
-        const SizedBox(height: 20),
-        TextField(
-          controller: _cityController,
-          decoration: const InputDecoration(
-            labelText: '目的地城市',
-            hintText: '如：杭州、成都、大理',
-            prefixIcon: Icon(Icons.location_city_outlined),
-            border: OutlineInputBorder(),
+        if (_importedExperienceNotes.isNotEmpty) ...[
+          const SizedBox(height: 10),
+          Container(
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+              color: const Color(0xFFFFF8E1),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: const Color(0xFFFFE082)),
+            ),
+            child: Row(
+              children: [
+                const Icon(Icons.tips_and_updates_outlined, size: 16, color: Color(0xFFB26A00)),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    '已携带 ${_importedExperienceNotes.length} 条攻略避坑经验，生成后将自动挂载到行程中',
+                    style: const TextStyle(fontSize: 11.5, color: Color(0xFF7A4F01)),
+                  ),
+                ),
+                GestureDetector(
+                  onTap: () => setState(() => _importedExperienceNotes = []),
+                  child: const Icon(Icons.close, size: 16, color: Color(0xFF7A4F01)),
+                ),
+              ],
+            ),
           ),
+        ],
+        const SizedBox(height: 16),
+
+        // 单城 vs 多城走廊切换
+        SegmentedButton<bool>(
+          segments: const [
+            ButtonSegment(
+              value: false,
+              label: Text('单城深度游'),
+              icon: Icon(Icons.location_city_rounded),
+            ),
+            ButtonSegment(
+              value: true,
+              label: Text('多城走廊 / 环线'),
+              icon: Icon(Icons.alt_route_rounded),
+            ),
+          ],
+          selected: {_isCorridorMode},
+          onSelectionChanged: (s) {
+            final multi = s.first;
+            setState(() {
+              _isCorridorMode = multi;
+              if (multi && _days < 5) _days = 5;
+              if (multi && _tripMode == TripMode.pureTransit) {
+                _tripMode = TripMode.pureDrive;
+              }
+            });
+          },
         ),
-        const SizedBox(height: 12),
-        _buildDepartureRow(),
+        const SizedBox(height: 16),
+
+        if (!_isCorridorMode) ...[
+          TextField(
+            controller: _cityController,
+            decoration: const InputDecoration(
+              labelText: '目的地城市',
+              hintText: '如：杭州、成都、大理',
+              prefixIcon: Icon(Icons.location_city_outlined),
+              border: OutlineInputBorder(),
+            ),
+          ),
+          const SizedBox(height: 12),
+          _buildDepartureRow(),
+        ] else ...[
+          _buildCorridorCitiesSection(),
+        ],
+
         const SizedBox(height: 16),
         Row(
           children: [
@@ -398,6 +784,18 @@ class _AiPlanPageState extends State<AiPlanPage> {
           selected: {_tripMode},
           onSelectionChanged: (s) => setState(() => _tripMode = s.first),
         ),
+        if (_isCorridorMode && (_tripMode == TripMode.pureDrive || _tripMode == TripMode.transitPlusRental)) ...[
+          const SizedBox(height: 8),
+          SwitchListTile.adaptive(
+            contentPadding: EdgeInsets.zero,
+            dense: true,
+            value: _ev,
+            activeColor: AppColors.primary,
+            title: const Text('新能源电车补能规划', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)),
+            subtitle: const Text('长途路段每 250km 自动搜寻充电站并预留 40 分钟补能，按电耗估算路费', style: TextStyle(fontSize: 11.5)),
+            onChanged: (v) => setState(() => _ev = v),
+          ),
+        ],
         if (_tripMode != TripMode.pureDrive) ...[
           const SizedBox(height: 14),
           const Text('跨城交通（你选工具，AI 只建议班次）', style: TextStyle(fontSize: 13, color: AppColors.textSub)),
@@ -432,8 +830,8 @@ class _AiPlanPageState extends State<AiPlanPage> {
                   _selectedInterests.remove(i['key']!);
                 }
               }),
-              selectedColor: const Color(0xFFD6EAF8),
-              checkmarkColor: const Color(0xFF4A90D9),
+              selectedColor: AppColors.primarySoft,
+              checkmarkColor: AppColors.primary,
             );
           }).toList(),
         ),
@@ -441,8 +839,8 @@ class _AiPlanPageState extends State<AiPlanPage> {
         TextField(
           controller: _mustController,
           decoration: const InputDecoration(
-            labelText: '必去景点（可选，逗号分隔）',
-            hintText: '如：西湖, 灵隐寺',
+            labelText: '必去景点（可选，逗号分隔，收紧时永不裁剪）',
+            hintText: '如：西湖, 灵隐寺, 刘公岛',
             prefixIcon: Icon(Icons.push_pin_outlined),
             border: OutlineInputBorder(),
           ),
@@ -454,7 +852,7 @@ class _AiPlanPageState extends State<AiPlanPage> {
           maxLength: 120,
           decoration: const InputDecoration(
             labelText: '简短描述（AI 会据此调整行程）',
-            hintText: '如：带爸妈和娃，想吃本地菜，节奏慢些\n首次去，想去经典景点',
+            hintText: '如：带爸妈和娃，想吃本地海鲜，节奏慢些\n首次去，想住看海连住酒店',
             prefixIcon: Icon(Icons.edit_note),
             border: OutlineInputBorder(),
             alignLabelWithHint: true,
@@ -513,9 +911,9 @@ class _AiPlanPageState extends State<AiPlanPage> {
         ElevatedButton.icon(
           onPressed: _generate,
           icon: const Icon(Icons.auto_awesome),
-          label: const Text('一键生成行程'),
+          label: Text(_isCorridorMode ? '一键生成多城走廊行程' : '一键生成行程'),
           style: ElevatedButton.styleFrom(
-            backgroundColor: const Color(0xFF4A90D9),
+            backgroundColor: AppColors.primary,
             foregroundColor: Colors.white,
             padding: const EdgeInsets.symmetric(vertical: 16),
             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
@@ -525,11 +923,116 @@ class _AiPlanPageState extends State<AiPlanPage> {
     );
   }
 
+  Widget _buildCorridorCitiesSection() {
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: AppColors.cardLine),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          TextField(
+            controller: _originController,
+            decoration: const InputDecoration(
+              labelText: '出发城市（必填）',
+              hintText: '如：北京、上海、成都',
+              prefixIcon: Icon(Icons.trip_origin_rounded, size: 18),
+              isDense: true,
+              border: OutlineInputBorder(),
+            ),
+          ),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: _addStopController,
+                  onSubmitted: _addCorridorCitiesFromInput,
+                  decoration: const InputDecoration(
+                    labelText: '途经 / 停留城市（最多8个，不填则由AI推荐）',
+                    hintText: '如：天津、潍坊、威海（支持逗号一次加多个）',
+                    prefixIcon: Icon(Icons.add_road_rounded, size: 18),
+                    isDense: true,
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              ElevatedButton(
+                onPressed: () => _addCorridorCitiesFromInput(_addStopController.text),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: AppColors.primary,
+                  foregroundColor: Colors.white,
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
+                ),
+                child: const Text('添加'),
+              ),
+            ],
+          ),
+          if (_corridorCities.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            const Text(
+              '点击城市标签可切换「🌙 过夜城」与「☕ 过路城（路过玩2-3h不住宿）」；系统将自动按地理最优排序：',
+              style: TextStyle(fontSize: 11.5, color: AppColors.textSub),
+            ),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                for (var i = 0; i < _corridorCities.length; i++)
+                  InputChip(
+                    label: Text(
+                      '${_corridorCities[i].isWaypoint ? "☕ 过路" : "🌙 过夜"} · ${_corridorCities[i].name}',
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: _corridorCities[i].isWaypoint
+                            ? const Color(0xFF9A5B00)
+                            : AppColors.primaryInk,
+                      ),
+                    ),
+                    backgroundColor: _corridorCities[i].isWaypoint
+                        ? const Color(0xFFFFF3E0)
+                        : AppColors.primarySoft,
+                    onPressed: () => setState(() {
+                      _corridorCities[i].isWaypoint = !_corridorCities[i].isWaypoint;
+                    }),
+                    onDeleted: () => setState(() => _corridorCities.removeAt(i)),
+                  ),
+              ],
+            ),
+          ],
+          const SizedBox(height: 6),
+          SwitchListTile.adaptive(
+            contentPadding: EdgeInsets.zero,
+            dense: true,
+            value: _roundTrip,
+            activeColor: AppColors.primary,
+            title: const Text('环线返程（最后一天回到出发地）', style: TextStyle(fontSize: 13)),
+            subtitle: const Text('开启后自动优化环线顺序，并在返程日预留回程车程', style: TextStyle(fontSize: 11.5)),
+            onChanged: (v) => setState(() => _roundTrip = v),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildResultView(Map<String, dynamic> result) {
     final trip = Map<String, dynamic>.from(result['trip'] as Map);
     final days = trip['days'] as List;
     final warnings = (result['warnings'] as List? ?? []).cast<String>();
-    final source = (result['stats']?['source'] ?? 'rule') as String;
+    final rawStats = result['stats'] is Map
+        ? Map<String, dynamic>.from(result['stats'] as Map)
+        : <String, dynamic>{};
+    final source = (rawStats['source'] ?? 'rule').toString();
+    final legs = (rawStats['legs'] as List? ?? const []).whereType<Map>().toList();
+    final suggestions = (rawStats['suggestions'] as List? ?? const []).whereType<Map>().toList();
+    final rawCost = rawStats['cost'] is Map
+        ? TripCost.fromJson(Map<String, dynamic>.from(rawStats['cost'] as Map))
+        : null;
 
     return Column(
       children: [
@@ -548,12 +1051,12 @@ class _AiPlanPageState extends State<AiPlanPage> {
                   Container(
                     padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                     decoration: BoxDecoration(
-                      color: const Color(0xFFE8F5E9),
+                      color: AppColors.primarySoft,
                       borderRadius: BorderRadius.circular(10),
                     ),
                     child: Text(
-                      source == 'rule' ? 'AI 建议' : 'AI 增强',
-                      style: const TextStyle(fontSize: 11, color: Color(0xFF2E7D32)),
+                      source == 'rule' ? '规则精算' : 'AI 编排+实测',
+                      style: const TextStyle(fontSize: 11, color: AppColors.primaryInk, fontWeight: FontWeight.w600),
                     ),
                   ),
                 ],
@@ -565,9 +1068,72 @@ class _AiPlanPageState extends State<AiPlanPage> {
               ),
               const SizedBox(height: 8),
               const Text(
-                '这是 AI 生成的建议行程，采纳后每个地点都可以修改、删除或替换。',
+                '这是 AI 生成的建议行程，采纳后每个地点都可以修改、替换、预订票务并一键重算时间。',
                 style: TextStyle(fontSize: 12, color: Colors.blueGrey),
               ),
+
+              // 多城走廊段里程概览
+              if (legs.isNotEmpty) ...[
+                const SizedBox(height: 12),
+                Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: AppColors.cardLine),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text('🛣️ 多城走廊路段概览', style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
+                      const SizedBox(height: 6),
+                      ...legs.map((l) {
+                        final km = (l['km'] as num?)?.round() ?? 0;
+                        final mins = (l['minutes'] as num?)?.round() ?? 0;
+                        final hrs = (mins / 60).toStringAsFixed(1);
+                        return Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 2),
+                          child: Text(
+                            '${l['from']} → ${l['to']} · 约 ${km}km / $hrs小时${l['isReturn'] == true ? '（返程）' : ''}',
+                            style: const TextStyle(fontSize: 12, color: AppColors.textSub),
+                          ),
+                        );
+                      }),
+                    ],
+                  ),
+                ),
+              ],
+
+              // 走廊油电过路费粗估小卡
+              if (rawCost != null && !rawCost.isEmpty) ...[
+                const SizedBox(height: 10),
+                Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: AppColors.primarySoft,
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          const Icon(Icons.local_gas_station_outlined, size: 16, color: AppColors.primaryInk),
+                          const SizedBox(width: 6),
+                          const Text('大交通/路费粗估', style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: AppColors.primaryInk)),
+                          const Spacer(),
+                          Text('¥${rawCost.total}', style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: AppColors.primaryInk)),
+                        ],
+                      ),
+                      if (rawCost.note != null) ...[
+                        const SizedBox(height: 4),
+                        Text(rawCost.note!, style: const TextStyle(fontSize: 11, color: AppColors.textSub)),
+                      ],
+                    ],
+                  ),
+                ),
+              ],
+
               const SizedBox(height: 12),
               ...days.map((d) {
                 final day = Map<String, dynamic>.from(d as Map);
@@ -590,19 +1156,31 @@ class _AiPlanPageState extends State<AiPlanPage> {
                       children: locations.map((l) {
                         final loc = Map<String, dynamic>.from(l);
                         final isMeal = loc['mealFor'] != null;
+                        final isHotel = loc['type'] == 'hotel';
+                        final stayNote = loc['stayNote']?.toString() ?? '';
                         final transport = loc['transportMinutes'] != null
-                            ? '🚌 ${loc['transportMinutes']}分钟到达'
+                            ? '🚗 ${loc['transportMinutes']}分钟到达'
                             : '';
                         return ListTile(
                           dense: true,
                           leading: Icon(
-                            isMeal ? Icons.restaurant : (loc['type'] == 'restaurant' ? Icons.restaurant : Icons.place),
+                            isHotel
+                                ? Icons.hotel_rounded
+                                : (isMeal || loc['type'] == 'restaurant'
+                                    ? Icons.restaurant
+                                    : Icons.place),
                             size: 18,
-                            color: isMeal ? Colors.orange : const Color(0xFF4A90D9),
+                            color: isHotel
+                                ? AppColors.cardGreen
+                                : (isMeal ? AppColors.cardOrange : AppColors.primary),
                           ),
-                          title: Text(loc['name'] ?? '', style: const TextStyle(fontSize: 13)),
+                          title: Text(
+                            '${loc['name'] ?? ''}${stayNote.isNotEmpty ? ' ($stayNote)' : ''}',
+                            style: const TextStyle(fontSize: 13),
+                          ),
                           subtitle: Text(
                             '${loc['arrivalTime'] ?? ''} → ${loc['leaveTime'] ?? ''}'
+                            '${loc['city'] != null && (loc['city'] as String).isNotEmpty ? ' · ${loc['city']}' : ''}'
                             '${loc['rating'] != null && (loc['rating'] as num) > 0 ? ' · 评分${loc['rating']}' : ''}'
                             '${transport.isNotEmpty ? ' · $transport' : ''}',
                             style: const TextStyle(fontSize: 11),
@@ -613,6 +1191,53 @@ class _AiPlanPageState extends State<AiPlanPage> {
                   ),
                 );
               }),
+
+              // 被收紧裁剪的候选景点：支持一键勾选加回（默认可撤销铁律）
+              if (suggestions.isNotEmpty) ...[
+                Container(
+                  margin: const EdgeInsets.only(bottom: 12),
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: AppColors.cardLine),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        '📌 因赶路或时长收紧暂未排入的景点（点击可加回）',
+                        style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold),
+                      ),
+                      const SizedBox(height: 8),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
+                          for (var i = 0; i < suggestions.length; i++)
+                            FilterChip(
+                              selected: _restoredSuggestionIndices.contains(i),
+                              selectedColor: AppColors.primarySoft,
+                              checkmarkColor: AppColors.primary,
+                              label: Text(
+                                '${suggestions[i]['city'] != null ? '${suggestions[i]['city']}·' : ''}${suggestions[i]['name'] ?? ''}',
+                                style: const TextStyle(fontSize: 12),
+                              ),
+                              onSelected: (sel) => setState(() {
+                                if (sel) {
+                                  _restoredSuggestionIndices.add(i);
+                                } else {
+                                  _restoredSuggestionIndices.remove(i);
+                                }
+                              }),
+                            ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+
               if (warnings.isNotEmpty)
                 Container(
                   padding: const EdgeInsets.all(12),
@@ -624,7 +1249,7 @@ class _AiPlanPageState extends State<AiPlanPage> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      const Text('⚠️ AI 提示', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+                      const Text('⚠️ AI 规划说明', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
                       const SizedBox(height: 4),
                       ...warnings.map((w) => Padding(
                             padding: const EdgeInsets.symmetric(vertical: 2),
@@ -646,7 +1271,7 @@ class _AiPlanPageState extends State<AiPlanPage> {
                   child: OutlinedButton(
                     onPressed: () => setState(() => _result = null),
                     style: OutlinedButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 14)),
-                    child: const Text('重新生成'),
+                    child: const Text('调整参数'),
                   ),
                 ),
                 const SizedBox(width: 12),
@@ -655,9 +1280,9 @@ class _AiPlanPageState extends State<AiPlanPage> {
                   child: ElevatedButton.icon(
                     onPressed: _adopt,
                     icon: const Icon(Icons.check, size: 18),
-                    label: const Text('采纳并编辑'),
+                    label: const Text('采纳并进入行程管家'),
                     style: ElevatedButton.styleFrom(
-                      backgroundColor: const Color(0xFF4A90D9),
+                      backgroundColor: AppColors.primary,
                       foregroundColor: Colors.white,
                       padding: const EdgeInsets.symmetric(vertical: 14),
                       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
@@ -678,7 +1303,7 @@ class _AiPlanPageState extends State<AiPlanPage> {
       decoration: BoxDecoration(
         color: Colors.white,
         borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: const Color(0xFFE3EDE2)),
+        border: Border.all(color: AppColors.cardLine),
       ),
       child: Row(
         children: [
@@ -694,7 +1319,7 @@ class _AiPlanPageState extends State<AiPlanPage> {
     return IconButton(
       onPressed: enabled ? onTap : null,
       icon: Icon(icon, size: 20),
-      color: AppColors.greenDark,
+      color: AppColors.primaryDark,
       disabledColor: Colors.grey[300],
       padding: EdgeInsets.zero,
       constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
@@ -702,7 +1327,6 @@ class _AiPlanPageState extends State<AiPlanPage> {
     );
   }
 
-  /// 出发地行：默认取“家”，未设置时引导去没置
   Widget _buildDepartureRow() {
     return Consumer<TripProvider>(
       builder: (context, provider, _) {
@@ -723,6 +1347,9 @@ class _AiPlanPageState extends State<AiPlanPage> {
               city: result.city,
               district: result.district,
             ));
+            if ((result.city?.isNotEmpty ?? false) && _originController.text.isEmpty) {
+              _originController.text = result.city!;
+            }
           },
           borderRadius: BorderRadius.circular(10),
           child: Container(
@@ -730,11 +1357,11 @@ class _AiPlanPageState extends State<AiPlanPage> {
             decoration: BoxDecoration(
               color: Colors.white,
               borderRadius: BorderRadius.circular(10),
-              border: Border.all(color: const Color(0xFFE3EDE2)),
+              border: Border.all(color: AppColors.cardLine),
             ),
             child: Row(
               children: [
-                const Icon(Icons.home_outlined, size: 18, color: Color(0xFF4CA84A)),
+                const Icon(Icons.home_outlined, size: 18, color: AppColors.primary),
                 const SizedBox(width: 8),
                 const Text('出发地', style: TextStyle(fontSize: 13, color: AppColors.textSub)),
                 const SizedBox(width: 10),
@@ -743,7 +1370,7 @@ class _AiPlanPageState extends State<AiPlanPage> {
                     home != null ? (home.city != null && home.city!.isNotEmpty ? home.city! : home.name) : '未设置，点击选择家的位置',
                     style: TextStyle(
                       fontSize: 13,
-                      color: home != null ? const Color(0xFF2E4A38) : const Color(0xFFE58E26),
+                      color: home != null ? AppColors.textPrimary : const Color(0xFFE58E26),
                       fontWeight: home != null ? FontWeight.w500 : FontWeight.normal,
                     ),
                     maxLines: 1,
@@ -753,7 +1380,7 @@ class _AiPlanPageState extends State<AiPlanPage> {
                 Icon(
                   home != null ? Icons.check_circle : Icons.chevron_right,
                   size: 16,
-                  color: home != null ? const Color(0xFF4CA84A) : Colors.grey,
+                  color: home != null ? AppColors.cardGreen : Colors.grey,
                 ),
               ],
             ),
@@ -778,14 +1405,21 @@ class _AiPlanPageState extends State<AiPlanPage> {
       context: context,
       builder: (ctx) => SafeArea(
         child: Wrap(
-          children: List.generate(10, (i) => i + 1).map((n) {
+          children: List.generate(12, (i) => i + 1).map((n) {
             return InkWell(
               onTap: () => Navigator.pop(ctx, n),
               child: Container(
-                width: MediaQuery.of(ctx).size.width / 5,
-                padding: const EdgeInsets.symmetric(vertical: 20),
+                width: MediaQuery.of(ctx).size.width / 4,
+                padding: const EdgeInsets.symmetric(vertical: 18),
                 alignment: Alignment.center,
-                child: Text('$n天', style: TextStyle(fontSize: 15, fontWeight: n == _days ? FontWeight.bold : FontWeight.normal, color: n == _days ? const Color(0xFF4A90D9) : null)),
+                child: Text(
+                  '$n天',
+                  style: TextStyle(
+                    fontSize: 15,
+                    fontWeight: n == _days ? FontWeight.bold : FontWeight.normal,
+                    color: n == _days ? AppColors.primary : null,
+                  ),
+                ),
               ),
             );
           }).toList(),

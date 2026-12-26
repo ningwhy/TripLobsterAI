@@ -1,8 +1,10 @@
 import 'package:flutter/foundation.dart';
 import '../models/trip_models.dart';
+import '../models/trip_photo.dart';
 import '../services/storage_service.dart';
 import '../services/api_client.dart';
 import '../services/amap_service.dart';
+import '../utils/photo_matcher.dart';
 import '../utils/poi_classifier.dart';
 
 class TripProvider extends ChangeNotifier {
@@ -168,6 +170,121 @@ class TripProvider extends ChangeNotifier {
     await _storage.saveFootprint(footprint);
     _footprints = await _storage.getFootprints();
     notifyListeners();
+  }
+
+  // ---------- 编辑重算时刻链（S6：用户增删改排序/锚定班次后一键校准） ----------
+  Future<List<String>> recalcTripSchedule(
+    Trip trip, {
+    String scope = 'trip',
+  }) async {
+    final res = await ApiClient.recalcTrip(
+      tripJson: trip.toJson(),
+      scope: scope,
+    );
+    final rawTrip = res['trip'];
+    if (rawTrip is Map) {
+      final updated = Trip.fromJson(
+        Map<String, dynamic>.from(rawTrip),
+        statsCost: trip.statsCost,
+      );
+      trip.days = updated.days;
+      await updateTrip(trip);
+    }
+    return (res['warnings'] as List? ?? const []).map((e) => e.toString()).toList();
+  }
+
+  // ---------- 小队协同邀请与加入 ----------
+  Future<Map<String, dynamic>> createInviteCode(Trip trip) async {
+    // 先确保最新行程推送至云端，再向服务端申请 6 位邀请码
+    final syncErr = await syncNow();
+    if (syncErr != null) {
+      throw ApiException(syncErr);
+    }
+    return ApiClient.createTripInvite(trip.id);
+  }
+
+  Future<Trip> joinSharedTrip({
+    required String code,
+    String? memberName,
+  }) async {
+    final res = await ApiClient.joinTripByCode(
+      code: code,
+      memberName: memberName,
+    );
+    final tripMap = Map<String, dynamic>.from(res['trip'] as Map);
+    final trip = Trip.fromJson(tripMap);
+    final updatedMs = (res['updatedAt'] as num?)?.toInt();
+    if (updatedMs != null) {
+      trip.updatedAt = DateTime.fromMillisecondsSinceEpoch(updatedMs);
+    }
+    await _storage.saveTrip(trip);
+    final memberMap = res['member'];
+    if (memberMap is Map && memberMap['id'] is String) {
+      await _storage.setActiveMemberId(trip.id, memberMap['id'] as String);
+    }
+    _trips = await _storage.getTrips();
+    notifyListeners();
+    return trip;
+  }
+
+  // ---------- 小队行程相册（地点 × 人物关联与云端合并） ----------
+  Future<List<TripPhoto>> getTripPhotos(String tripId) =>
+      _storage.getTripPhotos(tripId);
+
+  Future<String?> getActiveMemberId(String tripId) =>
+      _storage.getActiveMemberId(tripId);
+
+  Future<void> setActiveMemberId(String tripId, String? memberId) async {
+    await _storage.setActiveMemberId(tripId, memberId);
+    notifyListeners();
+  }
+
+  Future<void> saveTripPhotosAndSyncCounts(
+    Trip trip,
+    List<TripPhoto> photos,
+  ) async {
+    await _storage.saveTripPhotos(trip.id, photos);
+    PhotoMatcher.syncPhotoIdsIntoTrip(trip, photos);
+    await updateTrip(trip);
+  }
+
+  /// 与服务端双向同步小队照片（LWW by updatedAt），并刷新地点与人物的照片计数
+  Future<String?> syncTripPhotos(Trip trip) async {
+    final token = await ApiClient.token;
+    if (token == null) return '请先在「云同步」中登录账号，再与小队成员同步照片';
+
+    final syncErr = await syncNow();
+    if (syncErr != null) return syncErr;
+
+    final local = await _storage.getTripPhotos(trip.id);
+    if (local.isNotEmpty) {
+      // 分批推送（每批最多 40 张，满足服务端 ≤50 上限）
+      for (var i = 0; i < local.length; i += 40) {
+        final end = (i + 40 < local.length) ? i + 40 : local.length;
+        final batch = local.sublist(i, end).map((p) => p.toJson()).toList();
+        await ApiClient.pushTripPhotos(trip.id, batch);
+      }
+    }
+
+    final remoteRes = await ApiClient.pullTripPhotos(trip.id, since: 0);
+    final byId = <String, TripPhoto>{for (final p in local) p.photoId: p};
+
+    for (final raw in (remoteRes['photos'] as List? ?? const [])) {
+      if (raw is! Map) continue;
+      final remote = TripPhoto.fromJson(Map<String, dynamic>.from(raw));
+      final cur = byId[remote.photoId];
+      if (cur == null || remote.updatedAt >= cur.updatedAt) {
+        // 保留本机自己的 localAssetId，便于本机继续加载高清原图缩略图
+        byId[remote.photoId] = remote.copyWith(
+          localAssetId: remote.localAssetId ?? cur?.localAssetId,
+        );
+      }
+    }
+
+    final merged = byId.values.toList()
+      ..sort((a, b) => a.takenAt.compareTo(b.takenAt));
+    await saveTripPhotosAndSyncCounts(trip, merged);
+    return null;
   }
 
   /// 检查两个地点是否需要跨城交通

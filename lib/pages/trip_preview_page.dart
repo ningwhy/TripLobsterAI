@@ -10,6 +10,7 @@ import '../services/price_source.dart';
 import '../services/weather_repository.dart';
 import '../theme/preview_theme.dart';
 import '../utils/cost_aggregator.dart';
+import '../utils/booking_manifest.dart';
 import '../utils/date_fix.dart';
 import '../utils/day_anchor.dart';
 import '../utils/itinerary_checker.dart';
@@ -31,6 +32,9 @@ import 'trip_map_page.dart';
 import 'route_poster_page.dart';
 import 'schematic_map_page.dart';
 import 'location_search_page.dart';
+import 'trip_booking_hub_page.dart';
+import 'local_guide_page.dart';
+import 'trip_photo_album_page.dart';
 
 /// 行程预览：常驻头 + 单个长列表 + 运行时聚合层
 ///
@@ -63,6 +67,8 @@ class TripPreviewPage extends StatefulWidget {
 
 class _TripPreviewPageState extends State<TripPreviewPage> {
   int _activeDayIndex = 0;
+  bool _recalculating = false;
+  bool _needsRecalc = false;
   late final ScrollController _scrollController;
   final ScrollController _dayStripController = ScrollController();
   final GlobalKey _listKey = GlobalKey();
@@ -272,6 +278,8 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
           children: [
             PreviewTopBar(
               onBack: () => Navigator.of(context).maybePop(),
+              onRecalc: _recalcSchedule,
+              recalculating: _recalculating,
               onEdit: _openEdit,
               onPoster: _showPosterSheet,
               onSave: _saveTrip,
@@ -294,6 +302,8 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
                 scrollController: days.length > 7 ? _dayStripController : null,
               ),
             ),
+            _buildWorkspaceQuickStrip(),
+            if (_needsRecalc) _buildRecalcPromptBanner(),
             PriceRefreshBar(
               loading: _prices.isLoading,
               // 【A-15】置灰**由数据源驱动**：只要有任一地点「既计价、又需要联网」就亮起。
@@ -385,6 +395,8 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
                     : null,
             // 手填补录：**不受 supports() 限制** —— 酒店/景点恰恰最需要它
             onManualCost: () => _editManualCost(loc),
+            onEditExperience: () => _editExperienceNote(loc),
+            onOpenPhotos: () => _openPhotoAlbum(initialLocationId: loc.id),
             // 乘数唯一出口（PR-10）：票价 `¥553×2` 用它，widget 不自己算人数
             peopleCount: _priceSource.peopleCount(widget.trip),
           ),
@@ -683,9 +695,15 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
     _persistDays(days); // FX-04：编辑即写回校正日期
     await context.read<TripProvider>().updateTrip(widget.trip);
     if (!mounted) return;
-    setState(() => _anchor.markDirty());
+    setState(() {
+      _needsRecalc = true;
+      _anchor.markDirty();
+    });
     ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text('已添加「${result.name}」到第${day.dayNumber}天')),
+      SnackBar(
+        content: Text('已添加「${result.name}」到第${day.dayNumber}天'),
+        action: SnackBarAction(label: '重算时刻', onPressed: _recalcSchedule),
+      ),
     );
   }
 
@@ -706,7 +724,10 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
     _persistDays(days);
     await context.read<TripProvider>().updateTrip(widget.trip);
     if (!mounted) return;
-    setState(() => _anchor.markDirty());
+    setState(() {
+      _needsRecalc = true;
+      _anchor.markDirty();
+    });
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('已移除「${loc.name}」')));
   }
 
@@ -847,7 +868,12 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
                       final days = _days;
                       _persistDays(days);
                       await context.read<TripProvider>().updateTrip(widget.trip);
-                      if (mounted) setState(() => _anchor.markDirty());
+                      if (mounted) {
+                        setState(() {
+                          _needsRecalc = true;
+                          _anchor.markDirty();
+                        });
+                      }
                     },
                     selectedColor: PreviewColors.priceGreenBg,
                     labelStyle: TextStyle(
@@ -875,9 +901,15 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
     _persistDays(_days);
     await context.read<TripProvider>().updateTrip(widget.trip);
     if (!mounted) return;
-    setState(() => _anchor.markDirty());
+    setState(() {
+      _needsRecalc = true;
+      _anchor.markDirty();
+    });
     ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('已切换酒店，次日出发交通时长可重新编辑校准')),
+      SnackBar(
+        content: const Text('已切换酒店，可一键重算次日出发交通时长'),
+        action: SnackBarAction(label: '立即重算', onPressed: _recalcSchedule),
+      ),
     );
   }
 
@@ -972,6 +1004,51 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
             ),
             const Divider(height: 1, indent: 20, endIndent: 20),
             ListTile(
+              dense: true,
+              leading: const Icon(Icons.confirmation_number_outlined, color: PreviewColors.teal),
+              title: const Text('进入一站式票务与预订管家'),
+              onTap: () {
+                Navigator.pop(ctx);
+                _openBookingHub();
+              },
+            ),
+            ListTile(
+              dense: true,
+              leading: const Icon(Icons.lightbulb_outline_rounded, color: Color(0xFFE58E26)),
+              title: const Text('记录吃玩与避坑经验'),
+              onTap: () {
+                Navigator.pop(ctx);
+                _editExperienceNote(loc);
+              },
+            ),
+            Row(
+              children: [
+                Expanded(
+                  child: ListTile(
+                    dense: true,
+                    leading: const Icon(Icons.arrow_upward_rounded, size: 18),
+                    title: const Text('上移一站', style: TextStyle(fontSize: 13.5)),
+                    onTap: () {
+                      Navigator.pop(ctx);
+                      _moveLocation(loc, -1);
+                    },
+                  ),
+                ),
+                Expanded(
+                  child: ListTile(
+                    dense: true,
+                    leading: const Icon(Icons.arrow_downward_rounded, size: 18),
+                    title: const Text('下移一站', style: TextStyle(fontSize: 13.5)),
+                    onTap: () {
+                      Navigator.pop(ctx);
+                      _moveLocation(loc, 1);
+                    },
+                  ),
+                ),
+              ],
+            ),
+            ListTile(
+              dense: true,
               leading: const Icon(Icons.timelapse_outlined, color: PreviewColors.green2),
               title: const Text('调整停留时长'),
               onTap: () {
@@ -1067,5 +1144,241 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
         const SnackBar(content: Text('未能打开链接，可复制地点名称到对应 App 搜索')),
       );
     }
+  }
+
+  // ---------------- 一站式工作台快捷条 & 动态重算 ----------------
+
+  Widget _buildWorkspaceQuickStrip() {
+    final manifest = BookingManifestBuilder.build(widget.trip);
+    final actionable = manifest.actionableTotal <= 0 ? manifest.totalCount : manifest.actionableTotal;
+    final photoTotal = widget.trip.allLocations.fold<int>(0, (s, l) => s + l.photoIds.length);
+
+    return Container(
+      color: Colors.white,
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      child: Row(
+        children: [
+          Expanded(
+            child: _hubPill(
+              icon: Icons.confirmation_number_outlined,
+              label: '票务预订 ${manifest.bookedCount}/$actionable',
+              color: const Color(0xFF5B58D6),
+              bg: const Color(0xFFEEF0FF),
+              onTap: _openBookingHub,
+            ),
+          ),
+          const SizedBox(width: 6),
+          Expanded(
+            child: _hubPill(
+              icon: Icons.explore_outlined,
+              label: '天气与吃玩经验',
+              color: const Color(0xFF0D9B84),
+              bg: const Color(0xFFF0FBF8),
+              onTap: _openLocalGuide,
+            ),
+          ),
+          const SizedBox(width: 6),
+          Expanded(
+            child: _hubPill(
+              icon: Icons.photo_library_outlined,
+              label: photoTotal > 0 ? '小队相册 ($photoTotal)' : '地点·人物相册',
+              color: const Color(0xFFB26A00),
+              bg: const Color(0xFFFFF8E1),
+              onTap: () => _openPhotoAlbum(),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _hubPill({
+    required IconData icon,
+    required String label,
+    required Color color,
+    required Color bg,
+    required VoidCallback onTap,
+  }) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(10),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
+        decoration: BoxDecoration(
+          color: bg,
+          borderRadius: BorderRadius.circular(10),
+        ),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(icon, size: 14, color: color),
+            const SizedBox(width: 4),
+            Flexible(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: color),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildRecalcPromptBanner() {
+    return Container(
+      color: const Color(0xFFFFF8E1),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+      child: Row(
+        children: [
+          const Icon(Icons.sync_rounded, size: 15, color: Color(0xFFB26A00)),
+          const SizedBox(width: 6),
+          const Expanded(
+            child: Text(
+              '站点顺序、住宿或停留已改动，建议重算真实车程与到达时刻',
+              style: TextStyle(fontSize: 11.5, color: Color(0xFF7A4F01)),
+            ),
+          ),
+          TextButton(
+            onPressed: _recalculating ? null : _recalcSchedule,
+            style: TextButton.styleFrom(
+              foregroundColor: const Color(0xFF5B58D6),
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+              minimumSize: Size.zero,
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
+            child: Text(_recalculating ? '重算中…' : '一键重算', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _recalcSchedule() async {
+    if (_recalculating) return;
+    setState(() => _recalculating = true);
+    try {
+      final warnings = await context.read<TripProvider>().recalcTripSchedule(
+            widget.trip,
+            scope: 'trip',
+          );
+      if (!mounted) return;
+      setState(() {
+        _needsRecalc = false;
+        _anchor.markDirty();
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            warnings.isEmpty ? '已重算全行程交通耗时与到达时刻' : '已重算：${warnings.first}',
+          ),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('重算失败：$e')),
+      );
+    } finally {
+      if (mounted) setState(() => _recalculating = false);
+    }
+  }
+
+  Future<void> _moveLocation(Location loc, int delta) async {
+    final days = _days;
+    for (var di = 0; di < days.length; di++) {
+      final list = List<Location>.from(days[di].locations);
+      final idx = list.indexWhere((l) => l.id == loc.id);
+      if (idx < 0) continue;
+      final nextIdx = idx + delta;
+      if (nextIdx < 0 || nextIdx >= list.length) return;
+      final item = list.removeAt(idx);
+      list.insert(nextIdx, item);
+      days[di] = TripDay(
+        id: days[di].id,
+        date: days[di].date,
+        dayNumber: days[di].dayNumber,
+        locations: list,
+      );
+      _persistDays(days);
+      await context.read<TripProvider>().updateTrip(widget.trip);
+      if (!mounted) return;
+      setState(() {
+        _needsRecalc = true;
+        _anchor.markDirty();
+      });
+      return;
+    }
+  }
+
+  Future<void> _editExperienceNote(Location loc) async {
+    final provider = context.read<TripProvider>();
+    final ctrl = TextEditingController(text: loc.experienceNote ?? '');
+    final saved = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('「${loc.name}」游玩与避坑经验', style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold)),
+        content: TextField(
+          controller: ctrl,
+          maxLines: 3,
+          autofocus: true,
+          decoration: const InputDecoration(
+            hintText: '如：招牌菜、最佳机位、提前预约时间、避坑提醒…',
+            border: OutlineInputBorder(),
+          ),
+        ),
+        actions: [
+          if (loc.experienceNote != null && loc.experienceNote!.isNotEmpty)
+            TextButton(onPressed: () => Navigator.pop(ctx, ''), child: const Text('清空')),
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
+          TextButton(onPressed: () => Navigator.pop(ctx, ctrl.text), child: const Text('保存')),
+        ],
+      ),
+    );
+    ctrl.dispose();
+    if (saved == null || !mounted) return;
+    loc.experienceNote = saved.trim().isEmpty ? null : saved.trim();
+    _persistDays(_days);
+    await provider.updateTrip(widget.trip);
+    if (mounted) setState(_anchor.markDirty);
+  }
+
+  Future<void> _openBookingHub() async {
+    await Navigator.push(
+      context,
+      MaterialPageRoute(builder: (_) => TripBookingHubPage(trip: widget.trip)),
+    );
+    if (!mounted) return;
+    setState(_anchor.markDirty);
+  }
+
+  Future<void> _openLocalGuide() async {
+    await Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => LocalGuidePage(
+          trip: widget.trip,
+          initialDayIndex: _activeDayIndex,
+        ),
+      ),
+    );
+    if (!mounted) return;
+    setState(_anchor.markDirty);
+  }
+
+  Future<void> _openPhotoAlbum({String? initialLocationId}) async {
+    await Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => TripPhotoAlbumPage(
+          trip: widget.trip,
+          initialLocationId: initialLocationId,
+        ),
+      ),
+    );
+    if (!mounted) return;
+    setState(_anchor.markDirty);
   }
 }

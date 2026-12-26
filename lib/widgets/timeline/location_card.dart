@@ -59,6 +59,12 @@ class LocationCard extends StatelessWidget {
   /// **最需要**补录入口 —— 不要把两者绑在一起。
   final VoidCallback? onManualCost;
 
+  /// 编辑/查看该站点的吃喝玩乐经验笔记（可选，不影响既有测试）
+  final VoidCallback? onEditExperience;
+
+  /// 点击该站点的照片角标查看关联照片（可选）
+  final VoidCallback? onOpenPhotos;
+
   /// 出行人数（用于班次票价 `¥553×2`）。
   ///
   /// 由页面用 `PriceSource.peopleCount(trip)` 传入 —— widget **不自己算人数**，
@@ -79,6 +85,8 @@ class LocationCard extends StatelessWidget {
     required this.onRemove,
     this.onSwitchHotel,
     this.onManualCost,
+    this.onEditExperience,
+    this.onOpenPhotos,
     this.peopleCount = 1,
   });
 
@@ -175,17 +183,77 @@ class LocationCard extends StatelessWidget {
               ],
             ],
             // ③ 价格区（手填 与 参考价 **互斥**，不同时显示）
-            //
-            // 互斥理由：两者若并列，用户会以为「当日已计价」把它们**都**算了进去，
-            // 而聚合器实际是"手填优先、参考价跳过"（见 `aggregateDay`）。
-            // 显示两个数字、只算一个 → 数字对不上，是最伤信任的那类错。
-            // 二选一后卡片上永远只有一个数，与聚合口径严格一致。
             if (loc.manualCost != null) ...[
               const SizedBox(height: 6),
               _manualChip(loc.manualCost!),
             ] else if (showPrice) ...[
               const SizedBox(height: 6),
               PriceBadge(quote: quote),
+            ],
+            // ③-bis 票务凭证 / 经验贴士 / 关联照片标签（无数据时零渲染，且不使用 BoxDecoration.border 以免干扰外框检测）
+            if (_hasVoucherOrPhotos(loc)) ...[
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 6,
+                runSpacing: 4,
+                children: [
+                  if (loc.bookingStatus == 'booked' ||
+                      (loc.voucherCode != null && loc.voucherCode!.trim().isNotEmpty))
+                    DecoratedBox(
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFE8F8F0),
+                        borderRadius: BorderRadius.circular(5),
+                      ),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                        child: Text(
+                          loc.voucherCode != null && loc.voucherCode!.trim().isNotEmpty
+                              ? '🎫 已备齐 · ${loc.voucherCode}'
+                              : '🎫 已备齐',
+                          style: const TextStyle(
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w600,
+                            color: Color(0xFF0D9B84),
+                          ),
+                        ),
+                      ),
+                    ),
+                  if (loc.photoIds.isNotEmpty)
+                    GestureDetector(
+                      onTap: onOpenPhotos,
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFEEF0FF),
+                          borderRadius: BorderRadius.circular(5),
+                        ),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                          child: Text(
+                            '📷 ${loc.photoIds.length}张照片',
+                            style: const TextStyle(
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w600,
+                              color: Color(0xFF5B58D6),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ],
+            if (loc.experienceNote != null && loc.experienceNote!.trim().isNotEmpty) ...[
+              const SizedBox(height: 5),
+              Text(
+                '💡 ${loc.experienceNote!.trim()}',
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontSize: 11,
+                  height: 1.35,
+                  color: Color(0xFF5B58D6),
+                ),
+              ),
             ],
             const SizedBox(height: 6),
             // ④ 操作区（酒店/景点无价 → 深链即价格入口，PR-08）
@@ -204,6 +272,7 @@ class LocationCard extends StatelessWidget {
                     onManualCost!,
                   ),
                 if (onSwitchHotel != null) _action('换一家', onSwitchHotel!),
+                if (onEditExperience != null) _action('经验贴士', onEditExperience!),
                 _action('移除', onRemove, color: PreviewColors.sub),
               ],
             ),
@@ -386,6 +455,11 @@ class LocationCard extends StatelessWidget {
     if (h == 0) return '$m分钟';
     return m == 0 ? '$h小时' : '$h小时$m分';
   }
+
+  static bool _hasVoucherOrPhotos(Location loc) =>
+      loc.bookingStatus == 'booked' ||
+      (loc.voucherCode != null && loc.voucherCode!.trim().isNotEmpty) ||
+      loc.photoIds.isNotEmpty;
 
   static Color _iconBg(LocationType type) {
     switch (type) {

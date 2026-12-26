@@ -8,6 +8,8 @@ class PreviewTopBar extends StatelessWidget implements PreferredSizeWidget {
   final VoidCallback onEdit;
   final VoidCallback onPoster;
   final VoidCallback onSave;
+  final VoidCallback? onRecalc;
+  final bool recalculating;
 
   /// 标题下方的副行（如「出发 2026-10-01 · 共 3 天」）。
   ///
@@ -23,6 +25,8 @@ class PreviewTopBar extends StatelessWidget implements PreferredSizeWidget {
     required this.onEdit,
     required this.onPoster,
     required this.onSave,
+    this.onRecalc,
+    this.recalculating = false,
     this.subtitle,
   });
 
@@ -66,6 +70,18 @@ class PreviewTopBar extends StatelessWidget implements PreferredSizeWidget {
               ),
             ),
           ),
+          if (onRecalc != null)
+            IconButton(
+              icon: recalculating
+                  ? const SizedBox(
+                      width: 15,
+                      height: 15,
+                      child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                    )
+                  : const Icon(Icons.auto_fix_high_rounded, size: 18, color: Colors.white),
+              tooltip: '重算交通与时刻链',
+              onPressed: recalculating ? null : onRecalc,
+            ),
           IconButton(
             icon: const Icon(Icons.edit_outlined, size: 18, color: Colors.white),
             tooltip: '编辑行程',

@@ -1,11 +1,15 @@
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
 
 import '../models/photo_entry.dart';
+import '../models/trip_models.dart';
+import '../providers/trip_provider.dart';
 import '../services/photo_source.dart';
 import '../services/storage_service.dart';
 import '../utils/photo_selection.dart';
 import '../widgets/gallery/photo_grid.dart';
 import '../widgets/gallery/photo_viewer.dart';
+import 'trip_photo_album_page.dart';
 
 const Color _kPrimary = Color(0xFF7C6DF7);
 const Color _kInk = Color(0xFF1F2430);
@@ -235,6 +239,7 @@ class _GalleryPageState extends State<GalleryPage> {
           Column(
             children: <Widget>[
               _buildHeader(),
+              _buildTripAlbumEntryBanner(),
               _buildModeBar(),
               _buildHint(),
               if (_mode == GalleryMode.browse) _buildPrototypeActions(),
@@ -257,6 +262,56 @@ class _GalleryPageState extends State<GalleryPage> {
               ),
             ),
         ],
+      ),
+    );
+  }
+
+  Widget _buildTripAlbumEntryBanner() {
+    // 兼容独立挂载的 widget 单测（无 TripProvider 时安全跳过，零副作用）
+    final TripProvider? provider = Provider.of<TripProvider?>(context);
+    if (provider == null || provider.trips.isEmpty) {
+      return const SizedBox.shrink();
+    }
+    final Trip activeTrip = provider.currentTrip ?? provider.trips.first;
+    return Container(
+      width: double.infinity,
+      color: Colors.white,
+      padding: const EdgeInsets.fromLTRB(16, 0, 14, 10),
+      child: InkWell(
+        onTap: () {
+          Navigator.push(
+            context,
+            MaterialPageRoute<void>(
+              builder: (_) => TripPhotoAlbumPage(
+                trip: activeTrip,
+                photoSource: widget.photoSource,
+              ),
+            ),
+          );
+        },
+        borderRadius: BorderRadius.circular(10),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          decoration: BoxDecoration(
+            color: const Color(0xFFF0EEFF),
+            borderRadius: BorderRadius.circular(10),
+          ),
+          child: Row(
+            children: <Widget>[
+              const Icon(Icons.collections_bookmark_outlined, size: 16, color: _kPrimary),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  '小队相册：按「${activeTrip.name}」的地点与人物自动归类同步',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: _kInk),
+                ),
+              ),
+              const Icon(Icons.chevron_right_rounded, size: 18, color: _kPrimary),
+            ],
+          ),
+        ),
       ),
     );
   }

@@ -457,7 +457,7 @@ class _HomePageState extends State<HomePage> {
           gradient: const LinearGradient(
             begin: Alignment.topLeft,
             end: Alignment.bottomRight,
-            colors: [Color(0xFF6ECB63), Color(0xFF4FA84A)],
+            colors: [AppColors.primary, AppColors.primaryDark],
           ),
           boxShadow: AppColors.cardShadow,
         ),
@@ -843,7 +843,7 @@ class _HomePageState extends State<HomePage> {
                     gradient: const LinearGradient(
                       begin: Alignment.topLeft,
                       end: Alignment.bottomRight,
-                      colors: [Color(0xFF6ECB63), Color(0xFF4FA84A)],
+                      colors: [AppColors.primary, AppColors.primaryDark],
                     ),
                     borderRadius: BorderRadius.circular(20),
                     boxShadow: AppColors.cardShadow,
@@ -892,8 +892,11 @@ class _HomePageState extends State<HomePage> {
             ),
             child: Column(
               children: [
-                _mineTile(Icons.cloud_sync_rounded, '云同步设置', AppColors.mintCircle, const Color(0xFF4CA84A),
+                _mineTile(Icons.cloud_sync_rounded, '云同步设置', AppColors.mintCircle, AppColors.primary,
                     () => Navigator.push(context, MaterialPageRoute(builder: (_) => const CloudSettingsPage()))),
+                const Divider(height: 1, indent: 56),
+                _mineTile(Icons.group_add_outlined, '输入邀请码加入同行行程', AppColors.lavender, AppColors.primaryDark,
+                    () => _joinSharedTripDialog(context)),
                 const Divider(height: 1, indent: 56),
                 _mineTile(Icons.home_outlined, '家的位置', AppColors.peach, const Color(0xFFE8A05C),
                     () => _editHomeLocation(context)),
@@ -928,14 +931,79 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
+  Future<void> _joinSharedTripDialog(BuildContext context) async {
+    final token = await ApiClient.token;
+    if (!context.mounted) return;
+    if (token == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('请先进入「云同步设置」注册/登录账号，再输入邀请码加入小队行程')),
+      );
+      Navigator.push(context, MaterialPageRoute(builder: (_) => const CloudSettingsPage()));
+      return;
+    }
+    final codeCtrl = TextEditingController();
+    final nameCtrl = TextEditingController();
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (dlg) => AlertDialog(
+        title: const Text('输入 6 位邀请码加入行程'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextField(
+              controller: codeCtrl,
+              textCapitalization: TextCapitalization.characters,
+              decoration: const InputDecoration(labelText: '6 位小队邀请码'),
+            ),
+            const SizedBox(height: 8),
+            TextField(
+              controller: nameCtrl,
+              decoration: const InputDecoration(labelText: '你的同行昵称（选填）'),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(dlg, false), child: const Text('取消')),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(dlg, true),
+            style: ElevatedButton.styleFrom(backgroundColor: AppColors.primary, foregroundColor: Colors.white),
+            child: const Text('加入行程'),
+          ),
+        ],
+      ),
+    );
+    final code = codeCtrl.text.trim();
+    final nick = nameCtrl.text.trim();
+    codeCtrl.dispose();
+    nameCtrl.dispose();
+    if (ok != true || code.isEmpty || !context.mounted) return;
+
+    try {
+      final trip = await context.read<TripProvider>().joinSharedTrip(
+            code: code,
+            memberName: nick,
+          );
+      if (!context.mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('已加入「${trip.name}」')),
+      );
+      Navigator.push(context, MaterialPageRoute(builder: (_) => TripPreviewPage(trip: trip)));
+    } catch (e) {
+      if (!context.mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('加入失败：$e')),
+      );
+    }
+  }
+
   void _showAbout() {
     showAboutDialog(
       context: context,
-      applicationName: '旅行助手',
-      applicationVersion: 'v1.1 (P0 阶段1)',
+      applicationName: '旅行助手 · TripLobsterAI',
+      applicationVersion: 'v1.2',
       applicationIcon: const Icon(Icons.flight_takeoff, color: AppColors.green, size: 36),
       children: const [
-        Text('让自由行像跟团一样省心：AI 行程生成 · 云同步 · 时间线规划'),
+        Text('一站式自由行智能副驾：单城/多城走廊规划 · 节假日可执行性体检 · 车票酒店门票预订管家 · 当地天气与吃喝玩乐指南 · 小队地点×人物相册同步'),
       ],
     );
   }

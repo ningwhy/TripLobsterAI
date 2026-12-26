@@ -5,6 +5,9 @@ import 'package:share_plus/share_plus.dart';
 
 import '../models/trip_models.dart';
 import '../providers/trip_provider.dart';
+import '../services/api_client.dart';
+import '../theme/app_colors.dart';
+import 'trip_photo_album_page.dart';
 
 /// 成员管理页。
 ///
@@ -266,6 +269,11 @@ class TripMembersPage extends StatelessWidget {
 
           const SizedBox(height: 16),
 
+          // Cloud Collaboration & Group Photo Album Section
+          _buildCloudCollabCard(context, trip),
+
+          const SizedBox(height: 16),
+
           // Permissions
           Container(
             padding: const EdgeInsets.all(16),
@@ -390,6 +398,186 @@ class TripMembersPage extends StatelessWidget {
         ],
       ),
     );
+  }
+
+  Widget _buildCloudCollabCard(BuildContext context, Trip trip) {
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Row(
+            children: [
+              Icon(Icons.cloud_sync_outlined, color: AppColors.primary, size: 20),
+              SizedBox(width: 8),
+              Text(
+                '云端小队协同与地点×人物相册',
+                style: TextStyle(fontWeight: FontWeight.w600),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          const Text(
+            '登录云同步账号后，可生成真实 6 位邀请码让同行人加入本行程，并将各自拍的照片按地点与人物统一同步管理。',
+            style: TextStyle(fontSize: 12, color: Colors.grey, height: 1.45),
+          ),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Expanded(
+                child: OutlinedButton.icon(
+                  onPressed: () => _generateRealCloudCode(context, trip),
+                  icon: const Icon(Icons.vpn_key_outlined, size: 16),
+                  label: const Text('获取6位邀请码', style: TextStyle(fontSize: 12)),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: OutlinedButton.icon(
+                  onPressed: () => _joinByCloudCodeDialog(context),
+                  icon: const Icon(Icons.group_add_outlined, size: 16),
+                  label: const Text('输入邀请码入队', style: TextStyle(fontSize: 12)),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          SizedBox(
+            width: double.infinity,
+            child: ElevatedButton.icon(
+              onPressed: () {
+                Navigator.push(
+                  context,
+                  MaterialPageRoute<void>(
+                    builder: (_) => TripPhotoAlbumPage(trip: trip),
+                  ),
+                );
+              },
+              icon: const Icon(Icons.collections_outlined, size: 17),
+              label: const Text('打开小队地点 × 人物相册'),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppColors.primary,
+                foregroundColor: Colors.white,
+                elevation: 0,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _generateRealCloudCode(BuildContext context, Trip trip) async {
+    final token = await ApiClient.token;
+    if (!context.mounted) return;
+    if (token == null) {
+      _showMessage(context, '请先在「我的 → 云同步」登录账号后再生成云端邀请码');
+      return;
+    }
+    try {
+      final res = await context.read<TripProvider>().createInviteCode(trip);
+      final code = (res['code'] ?? '').toString();
+      if (!context.mounted || code.isEmpty) return;
+      await showDialog<void>(
+        context: context,
+        builder: (dlg) => AlertDialog(
+          title: const Text('小队 6 位云端邀请码'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              SelectableText(
+                code,
+                style: const TextStyle(
+                  fontSize: 28,
+                  fontWeight: FontWeight.bold,
+                  letterSpacing: 4,
+                  color: AppColors.primary,
+                ),
+              ),
+              const SizedBox(height: 8),
+              const Text(
+                '同行人在 App 内点「输入邀请码入队」即可共同编辑行程并同步各自拍摄的照片（30 天内有效）。',
+                style: TextStyle(fontSize: 12, color: Colors.grey),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () async {
+                await Clipboard.setData(ClipboardData(text: code));
+                if (dlg.mounted) Navigator.pop(dlg);
+                if (context.mounted) _showMessage(context, '云端邀请码 $code 已复制');
+              },
+              child: const Text('复制邀请码'),
+            ),
+          ],
+        ),
+      );
+    } catch (e) {
+      if (!context.mounted) return;
+      _showMessage(context, '获取云端邀请码失败：$e');
+    }
+  }
+
+  Future<void> _joinByCloudCodeDialog(BuildContext context) async {
+    final token = await ApiClient.token;
+    if (!context.mounted) return;
+    if (token == null) {
+      _showMessage(context, '请先在「我的 → 云同步」登录账号后再加入共享行程');
+      return;
+    }
+    final codeCtrl = TextEditingController();
+    final nameCtrl = TextEditingController();
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (dlg) => AlertDialog(
+        title: const Text('输入邀请码加入小队行程'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextField(
+              controller: codeCtrl,
+              textCapitalization: TextCapitalization.characters,
+              decoration: const InputDecoration(labelText: '6 位邀请码'),
+            ),
+            const SizedBox(height: 8),
+            TextField(
+              controller: nameCtrl,
+              decoration: const InputDecoration(labelText: '你在小队中的昵称（如：老王 / 姐姐）'),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(dlg, false), child: const Text('取消')),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(dlg, true),
+            style: ElevatedButton.styleFrom(backgroundColor: AppColors.primary, foregroundColor: Colors.white),
+            child: const Text('加入'),
+          ),
+        ],
+      ),
+    );
+    final code = codeCtrl.text.trim();
+    final nick = nameCtrl.text.trim();
+    codeCtrl.dispose();
+    nameCtrl.dispose();
+    if (ok != true || code.isEmpty || !context.mounted) return;
+
+    try {
+      final joined = await context.read<TripProvider>().joinSharedTrip(
+            code: code,
+            memberName: nick,
+          );
+      if (!context.mounted) return;
+      _showMessage(context, '已加入共享行程「${joined.name}」');
+    } catch (e) {
+      if (!context.mounted) return;
+      _showMessage(context, '加入失败：$e');
+    }
   }
 
   Widget _buildPermissionItem(String role, String desc, bool isAdmin) {

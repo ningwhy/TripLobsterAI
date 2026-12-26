@@ -72,6 +72,9 @@ class ApiClient {
           case 'PUT':
             future = http.put(uri, headers: headers, body: encoded);
             break;
+          case 'PATCH':
+            future = http.patch(uri, headers: headers, body: encoded);
+            break;
           case 'DELETE':
             future = http.delete(uri, headers: headers);
             break;
@@ -168,6 +171,198 @@ class ApiClient {
       'budget': budget,
       'mustVisit': mustVisit,
     }, timeout: _longTimeout, retries: 0);
+    return Map<String, dynamic>.from(data);
+  }
+
+  // ---------- 多城走廊规划（S1-S5 管线） ----------
+  static Future<Map<String, dynamic>> generateCorridorPlan({
+    required String origin,
+    List<Map<String, dynamic>> cities = const [],
+    required int days,
+    required String startDate,
+    required String pace,
+    required List<String> interests,
+    String tripMode = 'pureDrive',
+    bool roundTrip = true,
+    bool ev = false,
+    String intercityVehicle = 'highSpeedTrain',
+    List<Map<String, dynamic>> schedules = const [],
+    String description = '',
+    int adults = 2,
+    int children = 0,
+    int rooms = 1,
+    String? roomType,
+    String budget = 'comfort',
+    List<String> mustVisit = const [],
+  }) async {
+    final data = await _request(
+      'POST',
+      '/api/planner/corridor',
+      body: {
+        'origin': origin,
+        if (cities.isNotEmpty) 'cities': cities,
+        'days': days,
+        'startDate': startDate,
+        'pace': pace,
+        'interests': interests,
+        'tripMode': tripMode,
+        'roundTrip': roundTrip,
+        'ev': ev,
+        'intercityVehicle': intercityVehicle,
+        if (schedules.isNotEmpty) 'schedules': schedules,
+        'description': description,
+        'adults': adults,
+        'children': children,
+        'rooms': rooms,
+        'roomType': roomType,
+        'budget': budget,
+        'mustVisit': mustVisit,
+      },
+      timeout: corridorTimeout,
+      retries: 0,
+    );
+    return Map<String, dynamic>.from(data);
+  }
+
+  // ---------- 编辑后自动重算时刻链（S6） ----------
+  static Future<Map<String, dynamic>> recalcTrip({
+    required Map<String, dynamic> tripJson,
+    String scope = 'trip',
+  }) async {
+    final data = await _request(
+      'POST',
+      '/api/planner/recalc',
+      body: {'scope': scope, 'trip': tripJson},
+      timeout: _longTimeout,
+      retries: 0,
+    );
+    return Map<String, dynamic>.from(data);
+  }
+
+  // ---------- 当地天气联动 + 周边吃喝玩乐经验指南 ----------
+  static Future<Map<String, dynamic>> fetchLocalGuide({
+    required String city,
+    String? date,
+    double? lat,
+    double? lon,
+    List<Map<String, dynamic>> locations = const [],
+  }) async {
+    final data = await _request(
+      'POST',
+      '/api/guide/local',
+      body: {
+        'city': city,
+        if (date != null) 'date': date,
+        if (lat != null) 'lat': lat,
+        if (lon != null) 'lon': lon,
+        'locations': locations,
+      },
+      timeout: _timeout,
+      retries: 0,
+    );
+    return Map<String, dynamic>.from(data);
+  }
+
+  // ---------- 粘贴小红书/攻略笔记一键解析 ----------
+  static Future<Map<String, dynamic>> parseTravelNotes(String text) async {
+    final data = await _request(
+      'POST',
+      '/api/guide/parse-notes',
+      body: {'text': text},
+      timeout: _timeout,
+      retries: 0,
+    );
+    return Map<String, dynamic>.from(data);
+  }
+
+  // ---------- 一站式预订清单（服务端校验版） ----------
+  static Future<Map<String, dynamic>> bookingManifest(Map<String, dynamic> tripJson) async {
+    final data = await _request(
+      'POST',
+      '/api/booking/manifest',
+      body: {'trip': tripJson},
+      retries: 0,
+    );
+    return Map<String, dynamic>.from(data);
+  }
+
+  // ---------- 小队协同邀请码 & 照片地点×人物同步 ----------
+  static Future<Map<String, dynamic>> createTripInvite(String tripId) async {
+    final data = await _request(
+      'POST',
+      '/api/trips/${Uri.encodeComponent(tripId)}/invite',
+      auth: true,
+      retries: 0,
+    );
+    return Map<String, dynamic>.from(data);
+  }
+
+  static Future<Map<String, dynamic>> joinTripByCode({
+    required String code,
+    String? memberName,
+  }) async {
+    final data = await _request(
+      'POST',
+      '/api/trips/join',
+      body: {
+        'code': code,
+        if (memberName != null && memberName.trim().isNotEmpty) 'memberName': memberName.trim(),
+      },
+      auth: true,
+      retries: 0,
+    );
+    return Map<String, dynamic>.from(data);
+  }
+
+  static Future<Map<String, dynamic>> pullTripPhotos(String tripId, {int since = 0}) async {
+    final data = await _request(
+      'GET',
+      '/api/trips/${Uri.encodeComponent(tripId)}/photos?since=$since',
+      auth: true,
+    );
+    return Map<String, dynamic>.from(data);
+  }
+
+  static Future<Map<String, dynamic>> pushTripPhotos(
+    String tripId,
+    List<Map<String, dynamic>> photos,
+  ) async {
+    final data = await _request(
+      'POST',
+      '/api/trips/${Uri.encodeComponent(tripId)}/photos',
+      body: {'photos': photos},
+      auth: true,
+      timeout: _longTimeout,
+      retries: 0,
+    );
+    return Map<String, dynamic>.from(data);
+  }
+
+  static Future<Map<String, dynamic>> patchTripPhoto(
+    String tripId,
+    String photoId,
+    Map<String, dynamic> patch,
+  ) async {
+    final data = await _request(
+      'PATCH',
+      '/api/trips/${Uri.encodeComponent(tripId)}/photos/${Uri.encodeComponent(photoId)}',
+      body: patch,
+      auth: true,
+      retries: 0,
+    );
+    return Map<String, dynamic>.from(data);
+  }
+
+  static Future<Map<String, dynamic>> deleteTripPhotoRemote(
+    String tripId,
+    String photoId,
+  ) async {
+    final data = await _request(
+      'DELETE',
+      '/api/trips/${Uri.encodeComponent(tripId)}/photos/${Uri.encodeComponent(photoId)}',
+      auth: true,
+      retries: 0,
+    );
     return Map<String, dynamic>.from(data);
   }
 

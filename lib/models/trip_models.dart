@@ -371,21 +371,18 @@ class Location {
   List<OpenSegment>? openSegments;
 
   // ---- T04 新增：节假日关系（全部**进** toJson/fromJson，要云同步）----
-  //
-  // ⛔ 这两个字段和 T03 那五个一样是**绑定某个具体日期**的结论
-  //    （服务端 `parseOpenTime(poi, dateISO)` 按日解出），
-  //    日期变化 / 跨日移动后必须随 `clearOpenHoursFacts()` 一起清空。
-  /// 当天的法定节假日规范名（如 `'劳动节'` / `'国庆节'` / `'春节'`）。
-  ///
-  /// null = 非节假日，或服务端未给出名称。**纯展示用**：缺了就不显示节日名，
-  /// 绝不拿它反推营业时段，也绝不拿它兜底填充。
   String? holidayName;
-  /// 当天与法定节假日的关系（三态，取值见 [HolidayStatus]）。
-  ///
-  /// null = 服务端未下发（老 payload / 旧数据），**不等于** `'none'`。
-  /// ⛔ `'holiday_excluded_close'` 表示"除外型闭馆条款在节假日失效"：
-  ///    原文没有"节假日正常开放"的明示，**无依据给时段，也无依据说闭馆**。
   String? holidayStatus;
+
+  // ---- T05 新增：预订凭证与吃喝玩乐经验笔记（全部可空，向后兼容，随云同步走）----
+  /// 预订状态：`'pending'` | `'booked'` | `'notNeeded'`；未设置时为 null（按 pending 解释）
+  String? bookingStatus;
+  /// 订单号 / 取票码 / 入住确认号（行中出示使用）
+  String? voucherCode;
+  /// 座位号 / 房型备注 / 入园时段说明
+  String? voucherNote;
+  /// 该地点的吃喝玩乐 / 避坑经验笔记（用户手写或攻略提取导入）
+  String? experienceNote;
 
   Location({
     String? id,
@@ -420,6 +417,11 @@ class Location {
     // ---- T04 新增：节假日关系（默认 null = 服务端未下发，不填默认值）----
     this.holidayName,
     this.holidayStatus,
+    // ---- T05 新增：预订凭证与经验笔记（默认 null，不编造默认值）----
+    this.bookingStatus,
+    this.voucherCode,
+    this.voucherNote,
+    this.experienceNote,
   }) : id = id ?? const Uuid().v4();
 
   /// 清空「针对某个日期」的营业事实（T04：日期变化 / 跨日移动后调用）。
@@ -499,6 +501,11 @@ class Location {
     // ---- T04 新增：节假日关系（要云同步，故必须进 toJson）----
     'holidayName': holidayName,
     'holidayStatus': holidayStatus,
+    // ---- T05 新增：预订凭证与经验笔记（随行程云同步）----
+    'bookingStatus': bookingStatus,
+    'voucherCode': voucherCode,
+    'voucherNote': voucherNote,
+    'experienceNote': experienceNote,
   };
 
   /// 🔒 [address] 声明为非空 `String`，故从 JSON 取值**必须**做 null 兜底。
@@ -552,6 +559,11 @@ class Location {
     // ---- T04 新增：向后兼容 —— 旧 JSON 缺这两个键一律 null，不抛、不兜底 ----
     holidayName: json['holidayName'] as String?,
     holidayStatus: json['holidayStatus'] as String?,
+    // ---- T05 新增：向后兼容 —— 旧 JSON 缺键一律 null ----
+    bookingStatus: json['bookingStatus'] as String?,
+    voucherCode: json['voucherCode'] as String?,
+    voucherNote: json['voucherNote'] as String?,
+    experienceNote: json['experienceNote'] as String?,
   );
 }
 
