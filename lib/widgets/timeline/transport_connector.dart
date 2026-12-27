@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../../models/trip_models.dart';
 import '../../theme/octopus_theme.dart';
 import '../../theme/preview_theme.dart';
+import '../../utils/element_timeline_engine.dart';
 
 /// 时间轴上的「线」组件：独立展示从上一站到达当前站的交通段（[Transport]）。
 ///
@@ -12,11 +13,21 @@ import '../../theme/preview_theme.dart';
 class TransportConnector extends StatelessWidget {
   final Transport transport;
   final VoidCallback? onTap;
+  final TimelineElementView? dualTrackView;
+  final bool isLiveMode;
+  final bool isMemoryMode;
+  final VoidCallback? onOpenPhotos;
+  final VoidCallback? onRecordActual;
 
   const TransportConnector({
     super.key,
     required this.transport,
     this.onTap,
+    this.dualTrackView,
+    this.isLiveMode = false,
+    this.isMemoryMode = false,
+    this.onOpenPhotos,
+    this.onRecordActual,
   });
 
   @override
@@ -130,6 +141,7 @@ class TransportConnector extends StatelessWidget {
                       ),
                     ),
                   ],
+                  ..._buildLineExtras(),
                 ],
               ),
             ),
@@ -234,11 +246,108 @@ class TransportConnector extends StatelessWidget {
                   ),
                 ),
               ],
+              ..._buildLineExtras(),
             ],
           ),
         ),
       ),
     );
+  }
+
+  List<Widget> _buildLineExtras() {
+    final t = transport;
+    final items = <Widget>[];
+    final v = dualTrackView;
+    if (v != null && (isLiveMode || isMemoryMode || v.hasActual)) {
+      final aDep = ElementTimelineEngine.formatDisplay(v.actualArrive);
+      final aArr = ElementTimelineEngine.formatDisplay(v.actualLeave);
+      final effDep = ElementTimelineEngine.formatDisplay(v.effectiveArrive);
+      final delay = v.delayMinutes ?? 0;
+      String? label;
+      Color bg = const Color(0xFFF3F4F8);
+      Color fg = PreviewColors.sub;
+      if (v.hasActual) {
+        final span = (aDep.isNotEmpty && aArr.isNotEmpty)
+            ? '$aDep→$aArr'
+            : (aDep.isNotEmpty ? '出发$aDep' : '到达$aArr');
+        final dur = v.actualStay != null ? ' 耗时${_fmtDur(v.actualStay!)}' : '';
+        final src = ActualTimeSource.labelOf(v.actualSource);
+        label = '真实 $span$dur${src.isNotEmpty ? ' | $src' : ''}';
+        bg = const Color(0xFFEAF9F2);
+        fg = const Color(0xFF1B8F5E);
+      } else if (delay > 3 && effDep.isNotEmpty) {
+        label = '预计顺延至 $effDep 出发 (晚$delay分)';
+        bg = const Color(0xFFFFF3E0);
+        fg = const Color(0xFFB26A00);
+      }
+      if (label != null) {
+        items.add(const SizedBox(height: 3));
+        items.add(
+          DecoratedBox(
+            decoration: BoxDecoration(
+              color: bg,
+              borderRadius: BorderRadius.circular(5),
+            ),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 10, fontWeight: FontWeight.w600, color: fg),
+              ),
+            ),
+          ),
+        );
+      }
+    }
+
+    if (t.photoIds.isNotEmpty || (isLiveMode && onRecordActual != null)) {
+      items.add(const SizedBox(height: 4));
+      items.add(
+        Wrap(
+          spacing: 6,
+          runSpacing: 3,
+          children: [
+            if (t.photoIds.isNotEmpty)
+              GestureDetector(
+                onTap: onOpenPhotos,
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFEEF0FF),
+                    borderRadius: BorderRadius.circular(5),
+                  ),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                    child: Text(
+                      '📷 ${t.photoIds.length}张沿途照片',
+                      style: const TextStyle(fontSize: 10, fontWeight: FontWeight.w600, color: Color(0xFF5B58D6)),
+                    ),
+                  ),
+                ),
+              ),
+            if (isLiveMode && onRecordActual != null)
+              GestureDetector(
+                onTap: onRecordActual,
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFF3F0FF),
+                    borderRadius: BorderRadius.circular(5),
+                  ),
+                  child: const Padding(
+                    padding: EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                    child: Text(
+                      '记在途真实时刻',
+                      style: TextStyle(fontSize: 10, fontWeight: FontWeight.w600, color: Color(0xFF5B58D6)),
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        ),
+      );
+    }
+    return items;
   }
 
   static String _fmtDur(int min) {

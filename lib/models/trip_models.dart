@@ -273,6 +273,35 @@ class HolidayStatus {
   const HolidayStatus._();
 }
 
+/// 真实时间来源（按可靠性优先级：位置感知 > 手动微调/打卡 > 照片 EXIF 反推）
+class ActualTimeSource {
+  /// 系统 GPS / 地理围栏自动感知（最优）
+  static const String gps = 'gps';
+
+  /// 用户手动打卡或微调
+  static const String manual = 'manual';
+
+  /// 无位置权限时，由小队相册照片 EXIF 时间/GPS 辅助反推
+  static const String photo = 'photo';
+
+  const ActualTimeSource._();
+
+  static String labelOf(String? source) => switch (source) {
+        gps => '📍位置感知',
+        manual => '✋手动记录',
+        photo => '📷照片反推',
+        _ => '',
+      };
+
+  /// 来源写入优先级：手动微调不会被自动覆盖，GPS 优先于照片反推
+  static int priorityOf(String? source) => switch (source) {
+        manual => 3,
+        gps => 2,
+        photo => 1,
+        _ => 0,
+      };
+}
+
 class Location {
   final String id;
   String name;
@@ -387,9 +416,30 @@ class Location {
   /// / 'nightStay'（当晚实际入住酒店）/ 'tripEnd'（行程终点回家镜像，stay=0）
   String? boundaryRole;
 
+  // ---- 元素双轨三时刻：真实轨（位置感知最优，照片/手动辅助；不覆盖预计轨）----
+  /// 真实到达时刻 `HH:mm`
+  String? actualArrivalTime;
+  /// 真实停留时长（分钟）
+  int? actualStayMinutes;
+  /// 真实离开时刻 `HH:mm`
+  String? actualLeaveTime;
+  /// 真实时间来源：`'gps'` | `'manual'` | `'photo'`
+  String? actualTimeSource;
+
   bool get isDayStartAnchor => boundaryRole == 'dayStart';
   bool get isTripEndAnchor => boundaryRole == 'tripEnd';
   bool get isBoundaryMirror => isDayStartAnchor || isTripEndAnchor;
+
+  /// 统一元素语义别名（预计轨）
+  String? get plannedArriveTime => arrivalTime;
+  int? get plannedStayDuration => stayMinutes;
+  String? get plannedLeaveTime => leaveTime;
+
+  /// 是否已记录任一真实时间槽
+  bool get hasActualTiming =>
+      (actualArrivalTime != null && actualArrivalTime!.isNotEmpty) ||
+      (actualLeaveTime != null && actualLeaveTime!.isNotEmpty) ||
+      actualStayMinutes != null;
 
   Location({
     String? id,
@@ -430,6 +480,11 @@ class Location {
     this.voucherNote,
     this.experienceNote,
     this.boundaryRole,
+    // ---- 元素双轨三时刻：真实轨 ----
+    this.actualArrivalTime,
+    this.actualStayMinutes,
+    this.actualLeaveTime,
+    this.actualTimeSource,
   }) : id = id ?? const Uuid().v4();
 
   /// 清空「针对某个日期」的营业事实（T04：日期变化 / 跨日移动后调用）。
@@ -515,6 +570,11 @@ class Location {
     'voucherNote': voucherNote,
     'experienceNote': experienceNote,
     'boundaryRole': boundaryRole,
+    // ---- 元素双轨三时刻：真实轨 ----
+    'actualArrivalTime': actualArrivalTime,
+    'actualStayMinutes': actualStayMinutes,
+    'actualLeaveTime': actualLeaveTime,
+    'actualTimeSource': actualTimeSource,
   };
 
   /// 🔒 [address] 声明为非空 `String`，故从 JSON 取值**必须**做 null 兜底。
@@ -574,6 +634,11 @@ class Location {
     voucherNote: json['voucherNote'] as String?,
     experienceNote: json['experienceNote'] as String?,
     boundaryRole: json['boundaryRole'] as String?,
+    // ---- 元素双轨三时刻：真实轨（旧 JSON 缺键一律 null）----
+    actualArrivalTime: json['actualArrivalTime'] as String?,
+    actualStayMinutes: (json['actualStayMinutes'] as num?)?.round(),
+    actualLeaveTime: json['actualLeaveTime'] as String?,
+    actualTimeSource: json['actualTimeSource'] as String?,
   );
 }
 
@@ -613,6 +678,18 @@ class Transport {
   /// 同段打车预估价（元；仅展示在路线胶囊，绝不混入 Transport.price 计价口径）
   num? taxiCost;
 
+  // ---- 元素双轨三时刻：线元素的真实轨 + 沿途照片挂载 ----
+  /// 线元素真实进入/出发时刻 `HH:mm`
+  String? actualDepartureTime;
+  /// 线元素真实在途耗时（分钟）
+  int? actualDurationMinutes;
+  /// 线元素真实离开/抵达时刻 `HH:mm`
+  String? actualArrivalTime;
+  /// 真实时间来源：`'gps'` | `'manual'` | `'photo'`
+  String? actualTimeSource;
+  /// 挂载在该条交通线上的沿途照片 ID（如飞机云海、轮渡江景、自驾公路沿途）
+  List<String> photoIds;
+
   Transport({
     String? id,
     required this.type,
@@ -629,7 +706,28 @@ class Transport {
     this.walkingMeters,
     this.transitCost,
     this.taxiCost,
+    this.actualDepartureTime,
+    this.actualDurationMinutes,
+    this.actualArrivalTime,
+    this.actualTimeSource,
+    this.photoIds = const [],
   }) : id = id ?? const Uuid().v4();
+
+  /// 统一元素语义别名（预计轨）
+  String? get plannedArriveTime => departureTime;
+  int? get plannedStayDuration => durationMinutes;
+  String? get plannedLeaveTime => arrivalTime;
+
+  /// 统一元素语义别名（真实轨）
+  String? get actualArriveTime => actualDepartureTime;
+  int? get actualStayDuration => actualDurationMinutes;
+  String? get actualLeaveTime => actualArrivalTime;
+
+  /// 是否已记录任一真实时间槽
+  bool get hasActualTiming =>
+      (actualDepartureTime != null && actualDepartureTime!.isNotEmpty) ||
+      (actualArrivalTime != null && actualArrivalTime!.isNotEmpty) ||
+      actualDurationMinutes != null;
 
   bool get isIntercity => scope == TransportScope.intercity;
 
@@ -684,6 +782,12 @@ class Transport {
     'walkingMeters': walkingMeters,
     'transitCost': transitCost,
     'taxiCost': taxiCost,
+    // 元素双轨三时刻：线元素真实轨与沿途照片
+    'actualDepartureTime': actualDepartureTime,
+    'actualDurationMinutes': actualDurationMinutes,
+    'actualArrivalTime': actualArrivalTime,
+    'actualTimeSource': actualTimeSource,
+    'photoIds': photoIds,
   };
 
   factory Transport.fromJson(Map<String, dynamic> json) => Transport(
@@ -704,6 +808,12 @@ class Transport {
     walkingMeters: (json['walkingMeters'] as num?)?.round(),
     transitCost: json['transitCost'] as num?,
     taxiCost: json['taxiCost'] as num?,
+    // 元素双轨三时刻：线元素真实轨与沿途照片（旧数据缺键一律 null / 空列表）
+    actualDepartureTime: json['actualDepartureTime'] as String?,
+    actualDurationMinutes: (json['actualDurationMinutes'] as num?)?.round(),
+    actualArrivalTime: json['actualArrivalTime'] as String?,
+    actualTimeSource: json['actualTimeSource'] as String?,
+    photoIds: List<String>.from(json['photoIds'] ?? const []),
   );
 }
 

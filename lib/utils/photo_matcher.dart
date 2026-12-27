@@ -3,11 +3,14 @@ import 'dart:math' as math;
 import '../models/photo_entry.dart';
 import '../models/trip_models.dart';
 import '../models/trip_photo.dart';
+import 'element_timeline_engine.dart';
 import 'itinerary_checker.dart';
 
-/// 按地点聚合的相册分组桶
+/// 按行程元素（点或线）聚合的相册分组桶
 class LocationPhotoBucket {
   final String? locationId;
+  final String? transportId;
+  final bool isLineElement;
   final String title;
   final String subtitle;
   final int? dayNumber;
@@ -16,6 +19,8 @@ class LocationPhotoBucket {
 
   const LocationPhotoBucket({
     required this.locationId,
+    this.transportId,
+    this.isLineElement = false,
     required this.title,
     required this.subtitle,
     this.dayNumber,
@@ -23,7 +28,7 @@ class LocationPhotoBucket {
     required this.photos,
   });
 
-  bool get isUnassigned => locationId == null;
+  bool get isUnassigned => locationId == null && (transportId == null || transportId!.isEmpty);
 }
 
 /// 按人物（同行成员）聚合的相册分组桶
@@ -110,11 +115,13 @@ class PhotoMatcher {
 
     final ts = nowEpochMs ?? DateTime.now().millisecondsSinceEpoch;
     final dayByDate = <DateTime, TripDay>{};
+    final timelinesByDayNumber = <int, DayElementTimeline>{};
     final slotsByDayNumber = <int, List<ItinerarySlot>>{};
 
     for (final day in trip.days) {
       final key = _dayOnly(day.date);
       dayByDate[key] = day;
+      timelinesByDayNumber[day.dayNumber] = ElementTimelineEngine.buildDayTimeline(day);
       slotsByDayNumber[day.dayNumber] = checkItineraryDay(day).slots;
     }
 
@@ -141,11 +148,14 @@ class PhotoMatcher {
         continue;
       }
 
-      // 若用户此前已手动指定归属地点且该地点仍在行程中，尊重用户决策
+      // 若用户此前已手动指定归属地点/线且该元素仍在行程中，尊重用户决策
       if (existing != null &&
           existing.matchSource == PhotoMatchSource.manual &&
-          (existing.locationId == null ||
-              trip.allLocations.any((l) => l.id == existing.locationId))) {
+          ((existing.locationId == null && existing.transportId == null) ||
+              (existing.locationId != null &&
+                  trip.allLocations.any((l) => l.id == existing.locationId)) ||
+              (existing.transportId != null &&
+                  trip.allLocations.any((l) => l.transport?.id == existing.transportId)))) {
         out.add(
           existing.copyWith(
             localAssetId: entry.assetId,
@@ -159,6 +169,8 @@ class PhotoMatcher {
       final matchedDay = dayByDate[entryDay];
       final dayNumber = matchedDay?.dayNumber;
       Location? matchedLoc;
+      Transport? matchedLine;
+      String? matchedLineLabel;
       String matchSource = PhotoMatchSource.dayOnly;
 
       // 优先级 1：当日站点 GPS 最近邻匹配（≤ 1.8km）
@@ -205,31 +217,85 @@ class PhotoMatcher {
         }
       }
 
-      // 优先级 3：当日时刻表时间窗口匹配（[arrival - 20m, leave + 25m]）
+      // 优先级 3：双轨元素时刻窗匹配（优先真实时间窗 [actual]，无真实值回退预计时间窗 [planned]）
       if (matchedLoc == null && dayNumber != null) {
-        final slots = slotsByDayNumber[dayNumber] ?? const <ItinerarySlot>[];
+        final timeline = timelinesByDayNumber[dayNumber];
         final shotMin = entry.createdAt.hour * 60 + entry.createdAt.minute;
-        var bestGap = 999999;
 
-        for (final slot in slots) {
-          final arr = slot.arrival;
-          final lv = slot.leave;
-          if (arr == null || lv == null) continue;
-          final winStart = arr - kTimeLeadMinutes;
-          final winEnd = lv + kTimeTrailMinutes;
-          if (shotMin >= winStart && shotMin <= winEnd) {
-            // 命中窗口时优先选离中心更近的非交通枢纽站点
-            final mid = (arr + lv) ~/ 2;
-            var gap = (shotMin - mid).abs();
-            if (slot.location.type == LocationType.transport) gap += 15;
-            if (gap < bestGap) {
-              bestGap = gap;
-              matchedLoc = slot.location;
+        // 3a. 先检查是否严格落在某条长程/在途「线元素」内部（如飞机云海、轮渡江景、自驾沿途）
+        if (timeline != null) {
+          for (var ei = 0; ei < timeline.elements.length; ei++) {
+            final el = timeline.elements[ei];
+            if (!el.isLine || el.transport == null) continue;
+            final start = el.matchWindowStart;
+            final end = el.matchWindowEnd;
+            if (start == null || end == null) continue;
+            final dur = end - start;
+            if (dur < 12) continue;
+            // 若两端点已有真实停留时间窗且照片落入其中，优先归点
+            final prevEl = ei > 0 ? timeline.elements[ei - 1] : null;
+            final nextEl = ei + 1 < timeline.elements.length ? timeline.elements[ei + 1] : null;
+            final inPrevActual = prevEl != null &&
+                prevEl.usesActualWindow &&
+                shotMin >= prevEl.actualArrive! &&
+                shotMin <= prevEl.actualLeave!;
+            final inNextActual = nextEl != null &&
+                nextEl.usesActualWindow &&
+                shotMin >= nextEl.actualArrive! &&
+                shotMin <= nextEl.actualLeave!;
+            if (!inPrevActual && !inNextActual && shotMin > start + 2 && shotMin < end - 2) {
+              matchedLine = el.transport;
+              matchedLineLabel = el.label;
+              matchSource = PhotoMatchSource.timeWindow;
+              break;
             }
           }
         }
-        if (matchedLoc != null) {
-          matchSource = PhotoMatchSource.timeWindow;
+
+        // 3b. 再匹配「点元素」时间窗（有真实时间窗用更紧的 ±10m，预计时间窗用 [-20m, +25m]）
+        if (matchedLine == null) {
+          var bestGap = 999999;
+          if (timeline != null) {
+            for (final el in timeline.elements) {
+              if (!el.isPoint) continue;
+              final arr = el.matchWindowStart;
+              final lv = el.matchWindowEnd;
+              if (arr == null || lv == null) continue;
+              final lead = el.usesActualWindow ? 10 : kTimeLeadMinutes;
+              final trail = el.usesActualWindow ? 10 : kTimeTrailMinutes;
+              if (shotMin >= arr - lead && shotMin <= lv + trail) {
+                final mid = (arr + lv) ~/ 2;
+                var gap = (shotMin - mid).abs();
+                if (el.location.type == LocationType.transport) gap += 15;
+                if (el.usesActualWindow) gap -= 5;
+                if (gap < bestGap) {
+                  bestGap = gap;
+                  matchedLoc = el.location;
+                }
+              }
+            }
+          }
+          // 兼容回退：若 timeline 无锚点则检查 checker slots
+          if (matchedLoc == null) {
+            final slots = slotsByDayNumber[dayNumber] ?? const <ItinerarySlot>[];
+            for (final slot in slots) {
+              final arr = slot.arrival;
+              final lv = slot.leave;
+              if (arr == null || lv == null) continue;
+              if (shotMin >= arr - kTimeLeadMinutes && shotMin <= lv + kTimeTrailMinutes) {
+                final mid = (arr + lv) ~/ 2;
+                var gap = (shotMin - mid).abs();
+                if (slot.location.type == LocationType.transport) gap += 15;
+                if (gap < bestGap) {
+                  bestGap = gap;
+                  matchedLoc = slot.location;
+                }
+              }
+            }
+          }
+          if (matchedLoc != null) {
+            matchSource = PhotoMatchSource.timeWindow;
+          }
         }
       }
 
@@ -252,7 +318,11 @@ class PhotoMatcher {
           height: entry.height,
           dayNumber: dayNumber,
           locationId: matchedLoc?.id,
-          locationName: matchedLoc?.name,
+          locationName: matchedLoc?.name ?? matchedLineLabel,
+          transportId: matchedLine?.id,
+          elementKind: matchedLine != null
+              ? 'line'
+              : (matchedLoc != null ? 'point' : null),
           matchSource: matchSource,
           peopleMemberIds: defaultPeople,
           caption: existing?.caption ?? '',
@@ -268,7 +338,7 @@ class PhotoMatcher {
     return out;
   }
 
-  /// 按行程地点顺序聚合照片（含末尾「当日随拍 / 未归类地点」桶）
+  /// 按行程元素顺序（点 + 线交替）聚合照片（含末尾「当日随拍 / 未归类地点」桶）
   static List<LocationPhotoBucket> groupByLocation(
     Trip trip,
     List<TripPhoto> photos,
@@ -277,11 +347,18 @@ class PhotoMatcher {
       ..sort((a, b) => a.takenAt.compareTo(b.takenAt));
 
     final byLocId = <String, List<TripPhoto>>{};
+    final byTransportId = <String, List<TripPhoto>>{};
     final unassigned = <TripPhoto>[];
     final validLocIds = trip.allLocations.map((l) => l.id).toSet();
+    final validTransportIds = trip.allLocations
+        .map((l) => l.transport?.id)
+        .whereType<String>()
+        .toSet();
 
     for (final p in active) {
-      if (p.locationId != null && validLocIds.contains(p.locationId)) {
+      if (p.transportId != null && validTransportIds.contains(p.transportId)) {
+        byTransportId.putIfAbsent(p.transportId!, () => <TripPhoto>[]).add(p);
+      } else if (p.locationId != null && validLocIds.contains(p.locationId)) {
         byLocId.putIfAbsent(p.locationId!, () => <TripPhoto>[]).add(p);
       } else {
         unassigned.add(p);
@@ -291,6 +368,24 @@ class PhotoMatcher {
     final buckets = <LocationPhotoBucket>[];
     for (final day in trip.days) {
       for (final loc in day.locations) {
+        final edge = loc.transport;
+        if (edge != null) {
+          final lineList = byTransportId[edge.id];
+          if (lineList != null && lineList.isNotEmpty) {
+            buckets.add(
+              LocationPhotoBucket(
+                locationId: null,
+                transportId: edge.id,
+                isLineElement: true,
+                title: '${edge.displayName} → ${loc.name}',
+                subtitle: '第${day.dayNumber}天 · 在途沿线照片',
+                dayNumber: day.dayNumber,
+                type: LocationType.transport,
+                photos: List<TripPhoto>.unmodifiable(lineList),
+              ),
+            );
+          }
+        }
         final list = byLocId[loc.id];
         if (list == null || list.isEmpty) continue;
         buckets.add(
@@ -375,15 +470,18 @@ class PhotoMatcher {
     return buckets;
   }
 
-  /// 将有效照片 ID 同步回写至 `Location.photoIds` 与 `Member.photoIds`，
-  /// 保证时间线卡片与成员管理页展示的照片计数 100% 源自真实关联记录。
+  /// 将有效照片 ID 同步回写至 `Location.photoIds`、`Transport.photoIds` 与 `Member.photoIds`，
+  /// 保证时间线点/线卡片与成员管理页展示的照片计数 100% 源自真实关联记录。
   static void syncPhotoIdsIntoTrip(Trip trip, List<TripPhoto> photos) {
     final active = photos.where((p) => !p.deleted).toList();
     final byLoc = <String, List<String>>{};
+    final byTransport = <String, List<String>>{};
     final byMember = <String, Set<String>>{};
 
     for (final p in active) {
-      if (p.locationId != null && p.locationId!.isNotEmpty) {
+      if (p.transportId != null && p.transportId!.isNotEmpty) {
+        byTransport.putIfAbsent(p.transportId!, () => <String>[]).add(p.photoId);
+      } else if (p.locationId != null && p.locationId!.isNotEmpty) {
         byLoc.putIfAbsent(p.locationId!, () => <String>[]).add(p.photoId);
       }
       if (p.uploaderMemberId != null && p.uploaderMemberId!.isNotEmpty) {
@@ -399,6 +497,9 @@ class PhotoMatcher {
     for (final day in trip.days) {
       for (final loc in day.locations) {
         loc.photoIds = byLoc[loc.id] ?? const <String>[];
+        if (loc.transport != null) {
+          loc.transport!.photoIds = byTransport[loc.transport!.id] ?? const <String>[];
+        }
       }
     }
     for (final m in trip.members) {

@@ -269,6 +269,36 @@ check('P13 每一天首站 transport===null 且后续每一站均有真实交通
   res.trip.days.every((d) => d.locations[0].transport === null && d.locations.slice(1).every((l) => Boolean(l.transport))));
 const bookingManifest = buildBookingManifest(res.trip);
 check('P14 buildBookingManifest 严守防双计：3天2晚仅生成 2 笔酒店订单', bookingManifest.hotels.length === 2, `hotels=${bookingManifest.hotels.map((h) => h.name).join(',')}`);
+check('P15 每一天点与线严格满足零缝隙公理（line.dep===prev.leave, line.arr===cur.arr, Δ===duration）', (() => {
+  const toM = (hhmm) => {
+    const [h, m] = String(hhmm).split(':').map(Number);
+    return h * 60 + m;
+  };
+  for (const d of res.trip.days) {
+    const locs = d.locations;
+    for (let i = 1; i < locs.length; i++) {
+      const prev = locs[i - 1];
+      const cur = locs[i];
+      const t = cur.transport;
+      if (!t) return false;
+      if (t.departureTime !== prev.leaveTime) {
+        console.log('GAP_DEP_MISMATCH', d.dayNumber, prev.name, prev.leaveTime, 'vs', t.departureTime);
+        return false;
+      }
+      if (t.arrivalTime !== cur.arrivalTime) {
+        console.log('GAP_ARR_MISMATCH', d.dayNumber, cur.name, t.arrivalTime, 'vs', cur.arrivalTime);
+        return false;
+      }
+      const diff = ((toM(t.arrivalTime) - toM(t.departureTime)) + 1440) % 1440;
+      const durMod = ((t.durationMinutes % 1440) + 1440) % 1440;
+      if (diff !== durMod) {
+        console.log('DUR_MISMATCH', d.dayNumber, cur.name, diff, 'vs', t.durationMinutes);
+        return false;
+      }
+    }
+  }
+  return true;
+})());
 check('P6 Stage 5 相邻两点均调用实时路径并填充 routeSummary / 票价', (() => {
   const intraEdges = res.trip.days.flatMap((d) => d.locations).filter((l) => l.transport?.scope === 'intraCity');
   const hasSubway = intraEdges.some((l) => l.transport.type === 'subway' && l.transport.transitCost === 5);

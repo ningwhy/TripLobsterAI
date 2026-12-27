@@ -52,6 +52,8 @@ class TripPhoto {
   final int? dayNumber;
   final String? locationId;
   final String? locationName;
+  final String? transportId;
+  final String? elementKind; // 'point' | 'line'
   final String? matchSource;
   final List<String> peopleMemberIds;
   final String caption;
@@ -73,6 +75,8 @@ class TripPhoto {
     this.dayNumber,
     this.locationId,
     this.locationName,
+    this.transportId,
+    this.elementKind,
     this.matchSource,
     this.peopleMemberIds = const <String>[],
     this.caption = '',
@@ -85,6 +89,11 @@ class TripPhoto {
 
   bool get hasMatchedLocation =>
       locationId != null && locationId!.isNotEmpty;
+
+  bool get hasMatchedLine =>
+      transportId != null && transportId!.isNotEmpty;
+
+  bool get hasMatchedElement => hasMatchedLocation || hasMatchedLine;
 
   /// 解码云同步携带的轻量缩略图（无效或缺失时返回 null）
   Uint8List? decodeThumbBytes() {
@@ -113,6 +122,9 @@ class TripPhoto {
     String? locationId,
     bool clearLocation = false,
     String? locationName,
+    String? transportId,
+    bool clearTransport = false,
+    String? elementKind,
     String? matchSource,
     List<String>? peopleMemberIds,
     String? caption,
@@ -133,7 +145,9 @@ class TripPhoto {
       height: height,
       dayNumber: clearDayNumber ? null : (dayNumber ?? this.dayNumber),
       locationId: clearLocation ? null : (locationId ?? this.locationId),
-      locationName: clearLocation ? null : (locationName ?? this.locationName),
+      locationName: (clearLocation && clearTransport) ? null : (clearLocation ? null : (locationName ?? this.locationName)),
+      transportId: clearTransport ? null : (transportId ?? this.transportId),
+      elementKind: clearTransport && clearLocation ? null : (elementKind ?? this.elementKind),
       matchSource: matchSource ?? this.matchSource,
       peopleMemberIds: peopleMemberIds ?? this.peopleMemberIds,
       caption: caption ?? this.caption,
@@ -157,6 +171,8 @@ class TripPhoto {
         'dayNumber': dayNumber,
         'locationId': locationId,
         'locationName': locationName,
+        'transportId': transportId,
+        'elementKind': elementKind,
         'matchSource': matchSource,
         'peopleMemberIds': peopleMemberIds,
         'caption': caption,
@@ -185,6 +201,8 @@ class TripPhoto {
       dayNumber: (json['dayNumber'] as num?)?.round(),
       locationId: json['locationId'] as String?,
       locationName: json['locationName'] as String?,
+      transportId: json['transportId'] as String?,
+      elementKind: json['elementKind'] as String?,
       matchSource: json['matchSource'] as String?,
       peopleMemberIds: people,
       caption: (json['caption'] as String?) ?? '',

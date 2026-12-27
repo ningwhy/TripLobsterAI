@@ -867,9 +867,10 @@ export async function recalcTrip(input, { travelFn = null } = {}) {
     drive: 'selfDrive',
     selfDrive: 'selfDrive',
   };
-  const buildEdgeTransport = (t, depMin, arrMin) => {
+  const buildEdgeTransport = (t, depMin, arrMin, existing = null) => {
     const typeKey = t.subMode || mode;
-    return {
+    const edge = {
+      ...(existing?.id ? { id: existing.id } : {}),
       type: EDGE_MODE_TYPE[typeKey] || (mode === 'drive' ? 'selfDrive' : 'transit'),
       scope: 'intraCity',
       durationMinutes: t.minutes,
@@ -881,6 +882,13 @@ export async function recalcTrip(input, { travelFn = null } = {}) {
       transitCost: t.transitCost ?? null,
       taxiCost: t.taxiCost ?? null,
     };
+    // 保留线元素的真实轨与沿途照片关联（行中重算不抹除已采集事实）
+    if (existing) {
+      for (const k of ['actualDepartureTime', 'actualDurationMinutes', 'actualArrivalTime', 'actualTimeSource', 'photoIds']) {
+        if (existing[k] !== undefined && existing[k] !== null) edge[k] = existing[k];
+      }
+    }
+    return edge;
   };
 
   let prevDayHotel = null;
@@ -910,7 +918,7 @@ export async function recalcTrip(input, { travelFn = null } = {}) {
           if (t) {
             first.transportMinutes = t.minutes;
             first.transportMode = mode;
-            first.transport = buildEdgeTransport(t, 540, 540 + t.minutes);
+            first.transport = buildEdgeTransport(t, 540, 540 + t.minutes, first.transport);
             first.arrivalTime = fmt(540 + t.minutes);
             tripChained = true;
           }
@@ -949,7 +957,7 @@ export async function recalcTrip(input, { travelFn = null } = {}) {
         ? depMin + loc.transportMinutes
         : (toMin(loc.arrivalTime) || 540); // 首站无有效时间（含 '00:00' 占位）默认 9:00
       if (segResult) {
-        loc.transport = buildEdgeTransport(segResult, depMin, arrival);
+        loc.transport = buildEdgeTransport(segResult, depMin, arrival, loc.transport);
       }
       loc.arrivalTime = fmt(arrival);
       loc.leaveTime = fmt(arrival + stay);

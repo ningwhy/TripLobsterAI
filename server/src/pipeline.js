@@ -972,9 +972,12 @@ async function hydrateSingleDay(day, { prevDayHotel, city, fromCity, driveMode, 
     let travel = null;
     if (i === 1 && isOutboundDep && cachedFirstEdge) {
       travel = cachedFirstEdge;
-      const targetArr = nodes[i + 1]?._fixedDepMin != null ? nodes[i + 1]._fixedDepMin - stay : (clock + travel.minutes);
-      travel.arrivalTime = deps.fmt(targetArr);
-      clock = targetArr;
+      const edgeDur = travel.minutes;
+      const prevLoc = locations[locations.length - 1];
+      const depMin = prevLoc ? clock : (nodes[i + 1]?._fixedDepMin != null ? nodes[i + 1]._fixedDepMin - stay - edgeDur : clock);
+      travel.departureTime = deps.fmt(depMin);
+      travel.arrivalTime = deps.fmt(depMin + edgeDur);
+      clock = depMin + edgeDur;
     } else if (prevGeo && Number.isFinite(prevGeo.lng) && Number.isFinite(prevGeo.lat) && Number.isFinite(node.lng) && Number.isFinite(node.lat)) {
       const segMode = (isOutboundDep || isReturnDep || node._boundaryRole === 'tripEnd') ? (driveMode ? 'drive' : 'transit') : mode;
       travel = await deps.segmentMinutes(prevGeo, node, node.city || city, segMode);
@@ -986,28 +989,70 @@ async function hydrateSingleDay(day, { prevDayHotel, city, fromCity, driveMode, 
         clock = targetArr;
       } else if (travel) {
         const depTime = locations.length > 0 ? clock : (day.dayIndex > 0 && prevDayHotel ? paceCfg.startClock : clock);
-        const buf = (!isHubNode(node) && !isHomeNode(node) && node._boundaryRole !== 'tripEnd' && locations.length > 0) ? paceCfg.bufferMin : 0;
         travel.departureTime = deps.fmt(depTime);
         travel.arrivalTime = deps.fmt(depTime + travel.minutes);
-        clock = depTime + travel.minutes + buf;
+        // 零缝隙公理：下一站到达 === 本段线的离开（弹性时间已在 Stage 4 计入停留时长，不制造悬空空白）
+        clock = depTime + travel.minutes;
       }
     } else if (isOutboundDep && nodes[i + 1]?._fixedDepMin != null) {
       clock = nodes[i + 1]._fixedDepMin - stay;
     }
 
     let arrival = clock;
-    // 营业时间按当日日期感知解析，早到 ≤ 45m 顺延至开门，晚到略超则柔性压缩停留
+    // 营业时间按当日日期感知解析，早到 ≤ 45m 吸收进前序点（严守零缝隙恒等式），晚到略超则柔性压缩停留
     const skipHours = isHubNode(node) || isHotelNode(node) || isHomeNode(node) || isBoundaryZero;
     const openHours = node._openHours || (skipHours
       ? deps.emptyOpenHours('not_parsed')
       : deps.parseOpenTime(node, day.dateISO));
     let actualStay = stay;
+    // 出发枢纽充当固定班次前的弹性蓄水池：确保 departureHub.leaveTime === outboundArr.transport.departureTime
+    if (isOutboundDep && nodes[i + 1]?._fixedDepMin != null) {
+      const fixedDep = nodes[i + 1]._fixedDepMin;
+      if (fixedDep >= arrival) {
+        actualStay = fixedDep - arrival;
+      }
+    }
     if (!skipHours) {
       const openMin = deps.toMin(openHours.open);
       const closeMin = deps.toMin(openHours.close);
       if (openMin !== null && arrival < openMin && openMin - arrival <= 45) {
-        arrival = openMin;
-        if (travel) travel.arrivalTime = deps.fmt(arrival);
+        const waitMin = openMin - arrival;
+        const prevLoc = locations.length > 0 ? locations[locations.length - 1] : null;
+        if (prevLoc) {
+          const prevArrMin = deps.toMin(prevLoc.arrivalTime);
+          const prevLeaveMin = deps.toMin(prevLoc.leaveTime);
+          if (prevArrMin !== null && prevLeaveMin !== null) {
+            if (prevLoc.boundaryRole === 'dayStart') {
+              const newPrevStart = prevArrMin + waitMin;
+              prevLoc.arrivalTime = deps.fmt(newPrevStart);
+              prevLoc.leaveTime = deps.fmt(newPrevStart);
+              if (travel) {
+                travel.departureTime = deps.fmt(newPrevStart);
+                travel.arrivalTime = deps.fmt(newPrevStart + travel.minutes);
+                arrival = newPrevStart + travel.minutes;
+              } else {
+                arrival = openMin;
+              }
+            } else {
+              const newPrevLeave = prevLeaveMin + waitMin;
+              prevLoc.stayMinutes = (prevLoc.stayMinutes ?? 0) + waitMin;
+              prevLoc.leaveTime = deps.fmt(newPrevLeave);
+              if (travel) {
+                travel.departureTime = deps.fmt(newPrevLeave);
+                travel.arrivalTime = deps.fmt(newPrevLeave + travel.minutes);
+                arrival = newPrevLeave + travel.minutes;
+              } else {
+                arrival = openMin;
+              }
+            }
+          }
+        } else {
+          arrival = openMin;
+          if (travel) {
+            travel.departureTime = deps.fmt(openMin - travel.minutes);
+            travel.arrivalTime = deps.fmt(openMin);
+          }
+        }
       }
       if (closeMin !== null && arrival + actualStay > closeMin) {
         if (closeMin - arrival >= 45) {

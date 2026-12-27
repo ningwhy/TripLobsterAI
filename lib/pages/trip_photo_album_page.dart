@@ -11,19 +11,22 @@ import '../providers/trip_provider.dart';
 import '../services/api_client.dart';
 import '../services/photo_source.dart';
 import '../theme/app_colors.dart';
+import '../utils/element_timeline_engine.dart';
 import '../utils/photo_matcher.dart';
 
-/// 小队行程相册页：按「地点 × 人物（同行成员）」自动匹配、多维检索与跨设备同步管理
+/// 小队行程相册页：按「地点/线路 × 人物（同行成员）」自动匹配、多维检索与跨设备同步管理
 class TripPhotoAlbumPage extends StatefulWidget {
   final Trip trip;
   final PhotoSource photoSource;
   final String? initialLocationId;
+  final String? initialTransportId;
 
   const TripPhotoAlbumPage({
     super.key,
     required this.trip,
     this.photoSource = const DevicePhotoSource(),
     this.initialLocationId,
+    this.initialTransportId,
   });
 
   @override
@@ -38,6 +41,7 @@ class _TripPhotoAlbumPageState extends State<TripPhotoAlbumPage> {
   String? _activeMemberId;
   String? _personFilterId; // null = 全部成员
   String? _locationFilterId;
+  String? _transportFilterId;
   bool _loading = true;
   bool _scanning = false;
   bool _syncing = false;
@@ -47,6 +51,7 @@ class _TripPhotoAlbumPageState extends State<TripPhotoAlbumPage> {
   void initState() {
     super.initState();
     _locationFilterId = widget.initialLocationId;
+    _transportFilterId = widget.initialTransportId;
     _initAlbum();
   }
 
@@ -102,12 +107,25 @@ class _TripPhotoAlbumPageState extends State<TripPhotoAlbumPage> {
         for (final p in _photos) p.photoId: p,
       };
 
-      final matched = PhotoMatcher.matchEntriesToTrip(
+      // 两阶段协同匹配：
+      // 1) 首轮匹配：GPS 定位的照片精准钉入站点
+      var matched = PhotoMatcher.matchEntriesToTrip(
         trip: widget.trip,
         entries: entries,
         uploader: _activeMember,
         existingByPhotoId: existingMap,
       );
+      // 2) 无定位权限辅助：用已匹配照片的 EXIF 时间反推站点真实到达/离开时间，并闭合相邻线
+      final backfill = ElementTimelineEngine.backfillActualTimesFromPhotos(widget.trip, matched);
+      if (backfill.hasUpdates) {
+        // 3) 用新补全的真实时间窗重跑第二轮匹配，让无 GPS 照片与沿途线照片精准归位
+        matched = PhotoMatcher.matchEntriesToTrip(
+          trip: widget.trip,
+          entries: entries,
+          uploader: _activeMember,
+          existingByPhotoId: existingMap,
+        );
+      }
 
       // 生成轻量缩略图（≤64KB）供小队成员跨设备同步预览
       final enriched = <TripPhoto>[];
@@ -140,12 +158,13 @@ class _TripPhotoAlbumPageState extends State<TripPhotoAlbumPage> {
       await context.read<TripProvider>().saveTripPhotosAndSyncCounts(widget.trip, finalPhotos);
       if (!mounted) return;
 
-      final matchedSpotCount = enriched.where((p) => p.hasMatchedLocation).length;
+      final matchedSpotCount = enriched.where((p) => p.hasMatchedElement).length;
+      final backfillHint = backfill.hasUpdates ? '，并辅助反推了 ${backfill.updatedPoints} 个站点的真实时间' : '';
       setState(() {
         _photos = finalPhotos;
         _statusMessage = enriched.isEmpty
             ? '本机相册在行程日期（${DateFormat('M/d').format(widget.trip.startDate)}-${DateFormat('M/d').format(widget.trip.endDate)}）内没有找到照片'
-            : '已扫描匹配本机 ${enriched.length} 张行程照片（其中 $matchedSpotCount 张自动命中具体地点）';
+            : '已扫描匹配本机 ${enriched.length} 张行程照片（$matchedSpotCount 张命中点/线元素$backfillHint）';
       });
     } catch (e) {
       if (!mounted) return;
@@ -213,7 +232,7 @@ class _TripPhotoAlbumPageState extends State<TripPhotoAlbumPage> {
                   ),
                 _buildDimensionSwitch(),
                 if (_dimension == _AlbumDimension.byPerson) _buildPersonFilterBar(active),
-                if (_dimension == _AlbumDimension.byLocation && _locationFilterId != null)
+                if (_dimension == _AlbumDimension.byLocation && (_locationFilterId != null || _transportFilterId != null))
                   _buildLocationFilterChip(),
                 Expanded(
                   child: active.isEmpty ? _buildEmptyState() : _buildAlbumBody(active),
@@ -337,22 +356,34 @@ class _TripPhotoAlbumPageState extends State<TripPhotoAlbumPage> {
   }
 
   Widget _buildLocationFilterChip() {
-    Location? target;
-    for (final l in widget.trip.allLocations) {
-      if (l.id == _locationFilterId) {
-        target = l;
-        break;
+    String? label;
+    if (_transportFilterId != null) {
+      for (final l in widget.trip.allLocations) {
+        if (l.transport?.id == _transportFilterId) {
+          label = '${l.transport!.displayName} → ${l.name}';
+          break;
+        }
+      }
+    } else if (_locationFilterId != null) {
+      for (final l in widget.trip.allLocations) {
+        if (l.id == _locationFilterId) {
+          label = l.name;
+          break;
+        }
       }
     }
-    if (target == null) return const SizedBox.shrink();
+    if (label == null) return const SizedBox.shrink();
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
       child: Align(
         alignment: Alignment.centerLeft,
         child: InputChip(
-          label: Text('当前仅看：${target.name}', style: const TextStyle(fontSize: 12)),
+          label: Text('当前仅看：$label', style: const TextStyle(fontSize: 12)),
           backgroundColor: AppColors.primarySoft,
-          onDeleted: () => setState(() => _locationFilterId = null),
+          onDeleted: () => setState(() {
+            _locationFilterId = null;
+            _transportFilterId = null;
+          }),
         ),
       ),
     );
@@ -406,11 +437,13 @@ class _TripPhotoAlbumPageState extends State<TripPhotoAlbumPage> {
   Widget _buildAlbumBody(List<TripPhoto> active) {
     if (_dimension == _AlbumDimension.byLocation) {
       var buckets = PhotoMatcher.groupByLocation(widget.trip, active);
-      if (_locationFilterId != null) {
+      if (_transportFilterId != null) {
+        buckets = buckets.where((b) => b.transportId == _transportFilterId).toList();
+      } else if (_locationFilterId != null) {
         buckets = buckets.where((b) => b.locationId == _locationFilterId).toList();
       }
       if (buckets.isEmpty) {
-        return const Center(child: Text('该地点暂未关联照片', style: TextStyle(color: AppColors.textSub)));
+        return const Center(child: Text('该元素暂未关联照片', style: TextStyle(color: AppColors.textSub)));
       }
       return ListView.builder(
         padding: const EdgeInsets.fromLTRB(16, 10, 16, 24),
@@ -418,7 +451,9 @@ class _TripPhotoAlbumPageState extends State<TripPhotoAlbumPage> {
         itemBuilder: (_, i) {
           final b = buckets[i];
           return _buildBucketCard(
-            icon: b.isUnassigned ? Icons.explore_outlined : Icons.place_rounded,
+            icon: b.isLineElement
+                ? Icons.route_rounded
+                : (b.isUnassigned ? Icons.explore_outlined : Icons.place_rounded),
             title: '${b.title} (${b.photos.length}张)',
             subtitle: b.subtitle,
             photos: b.photos,

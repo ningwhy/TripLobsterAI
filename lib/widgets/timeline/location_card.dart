@@ -4,6 +4,7 @@ import '../../models/price_quote.dart';
 import '../../models/trip_models.dart';
 import '../../theme/preview_theme.dart';
 import '../../utils/cost_aggregator.dart';
+import '../../utils/element_timeline_engine.dart';
 import '../../utils/itinerary_checker.dart';
 import '../../utils/ota_deeplink.dart';
 import 'issue_note.dart';
@@ -71,6 +72,21 @@ class LocationCard extends StatelessWidget {
   /// 避免"乘数语义"散落到多处（PR-10：乘数只允许有一个出口）。
   final int peopleCount;
 
+  /// 双轨三时刻视图（可选；用于「出行 / 回忆」态展示预计 vs 真实/动态顺延时刻）
+  final TimelineElementView? dualTrackView;
+
+  /// 是否处于「出行态」（展示手动打卡辅助胶囊与动态顺延时刻）
+  final bool isLiveMode;
+
+  /// 是否处于「回忆态」（展示真实来源与偏差复盘标签）
+  final bool isMemoryMode;
+
+  /// 手动记录/微调真实到达时刻（无定位权限时的辅助通道）
+  final VoidCallback? onRecordArrival;
+
+  /// 手动记录/微调真实离开时刻（无定位权限时的辅助通道）
+  final VoidCallback? onRecordLeave;
+
   const LocationCard({
     super.key,
     required this.location,
@@ -88,6 +104,11 @@ class LocationCard extends StatelessWidget {
     this.onEditExperience,
     this.onOpenPhotos,
     this.peopleCount = 1,
+    this.dualTrackView,
+    this.isLiveMode = false,
+    this.isMemoryMode = false,
+    this.onRecordArrival,
+    this.onRecordLeave,
   });
 
   @override
@@ -235,6 +256,11 @@ class LocationCard extends StatelessWidget {
               overflow: TextOverflow.ellipsis,
               style: PreviewText.cardMeta,
             ),
+            // ②-track 双轨三时刻展示（出行态 / 回忆态，或已存在真实记录时渲染；无 border、不用 ' · '）
+            if (dualTrackView != null && (isLiveMode || isMemoryMode || dualTrackView!.hasActual)) ...[
+              const SizedBox(height: 5),
+              _buildDualTrackStrip(dualTrackView!),
+            ],
             // ②-bis 可执行性提示：**同地点最多一条**
             //
             // 去重由 `itinerary_checker.dart` 完成（severity 优先、同级按固定 code 优先级），
@@ -333,14 +359,21 @@ class LocationCard extends StatelessWidget {
               ),
             ],
             const SizedBox(height: 6),
-            // ④ 操作区（日初/终点镜像节点仅保留导航，防误删或重复记账；酒店/景点无价 → 深链即价格入口，PR-08）
+            // ④ 操作区（出行态额外提供手动辅助打卡；日初/终点镜像节点仅保留导航，防误删或重复记账）
             Wrap(
               spacing: 8,
+              runSpacing: 4,
               children: loc.isBoundaryMirror
                   ? [
                       _action(OtaDeepLink.buttonText(OtaDeepLink.purposeOf(loc)), onOta),
+                      if (isLiveMode && onRecordArrival != null)
+                        _action(loc.actualArrivalTime == null ? '记录出发' : '改出发时间', onRecordArrival!, color: const Color(0xFF5B58D6)),
                     ]
                   : [
+                      if (isLiveMode && onRecordArrival != null)
+                        _action(loc.actualArrivalTime == null ? '📍 记到达' : '改到达', onRecordArrival!, color: const Color(0xFF5B58D6)),
+                      if (isLiveMode && onRecordLeave != null)
+                        _action(loc.actualLeaveTime == null ? '🚪 记离开' : '改离开', onRecordLeave!, color: const Color(0xFF1B8F5E)),
                       _action(OtaDeepLink.buttonText(OtaDeepLink.purposeOf(loc)), onOta),
                       _action('调整停留', onEditStay),
                       // 补录入口**不受 showPrice 限制**：酒店/景点无参考价源，
@@ -358,6 +391,63 @@ class LocationCard extends StatelessWidget {
                     ],
             ),
           ],
+        ),
+      ),
+    );
+  }
+
+  /// 双轨三时刻摘要条（预计 vs 真实/顺延，使用无边框 DecoratedBox 与 ` | ` 分隔，保持既有测试隔离）
+  Widget _buildDualTrackStrip(TimelineElementView v) {
+    final pArr = ElementTimelineEngine.formatDisplay(v.plannedArrive);
+    final pLv = ElementTimelineEngine.formatDisplay(v.plannedLeave);
+    final pRange = (pArr.isNotEmpty && pLv.isNotEmpty) ? '$pArr-$pLv' : pArr;
+
+    final aArr = ElementTimelineEngine.formatDisplay(v.actualArrive);
+    final aLv = ElementTimelineEngine.formatDisplay(v.actualLeave);
+    final effArr = ElementTimelineEngine.formatDisplay(v.effectiveArrive);
+    final delay = v.delayMinutes ?? 0;
+
+    final hasActual = v.hasActual;
+    final srcLabel = ActualTimeSource.labelOf(v.actualSource);
+    String lineText;
+    Color bg;
+    Color fg;
+
+    if (hasActual) {
+      final actualSpan = (aArr.isNotEmpty && aLv.isNotEmpty)
+          ? '$aArr-$aLv'
+          : (aArr.isNotEmpty ? '到$aArr' : '离$aLv');
+      final stayDiff = v.actualStay != null ? ' 停留${v.actualStay}分' : '';
+      final delayText = delay > 3 ? ' (晚$delay分)' : (delay < -3 ? ' (早${-delay}分)' : ' (准点)');
+      lineText = '真实 $actualSpan$stayDiff$delayText${srcLabel.isNotEmpty ? ' | $srcLabel' : ''}';
+      bg = delay > 10 ? const Color(0xFFFFF3E0) : const Color(0xFFEAF9F2);
+      fg = delay > 10 ? const Color(0xFFB26A00) : const Color(0xFF1B8F5E);
+    } else if (delay > 3 && effArr.isNotEmpty) {
+      lineText = '原预计 $pRange | 动态顺延至 $effArr (晚$delay分)';
+      bg = const Color(0xFFFFF3E0);
+      fg = const Color(0xFFB26A00);
+    } else if (delay < -3 && effArr.isNotEmpty) {
+      lineText = '原预计 $pRange | 预计提前至 $effArr (早${-delay}分)';
+      bg = const Color(0xFFEEF0FF);
+      fg = const Color(0xFF5B58D6);
+    } else {
+      lineText = pRange.isNotEmpty ? '预计 $pRange | 待感知到达' : '待感知到达/离开';
+      bg = const Color(0xFFF3F4F8);
+      fg = PreviewColors.sub;
+    }
+
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(6),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3.5),
+        child: Text(
+          lineText,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w600, color: fg),
         ),
       ),
     );

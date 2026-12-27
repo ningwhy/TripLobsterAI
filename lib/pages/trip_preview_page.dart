@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -5,14 +7,17 @@ import 'package:url_launcher/url_launcher.dart';
 import '../models/price_quote.dart';
 import '../models/trip_models.dart';
 import '../models/trip_cost.dart';
+import '../services/location_tracker_service.dart';
 import '../services/price_repository.dart';
 import '../services/price_source.dart';
 import '../services/weather_repository.dart';
+import '../theme/octopus_theme.dart';
 import '../theme/preview_theme.dart';
 import '../utils/cost_aggregator.dart';
 import '../utils/booking_manifest.dart';
 import '../utils/date_fix.dart';
 import '../utils/day_anchor.dart';
+import '../utils/element_timeline_engine.dart';
 import '../utils/itinerary_checker.dart';
 import '../utils/ota_deeplink.dart';
 import '../providers/trip_provider.dart';
@@ -23,6 +28,7 @@ import '../widgets/timeline/day_strip.dart';
 import '../widgets/timeline/issue_note.dart';
 import '../widgets/timeline/location_card.dart';
 import '../widgets/timeline/members_bar.dart';
+import '../widgets/timeline/overnight_hinge_bridge.dart';
 import '../widgets/timeline/price_refresh_bar.dart';
 import '../widgets/timeline/preview_top_bar.dart';
 import '../widgets/timeline/timeline_row.dart';
@@ -66,10 +72,18 @@ class TripPreviewPage extends StatefulWidget {
 // 时刻重建与可执行性判据统一由 `itinerary_checker.dart` 提供（纯函数、可测、不依赖 context）。
 // 保留两套推算逻辑是本次要消除的**第四处死逻辑**（旧判据只读 closeTime 的首段时刻）。
 
+enum _PreviewMode { plan, go, memory }
+
 class _TripPreviewPageState extends State<TripPreviewPage> {
   int _activeDayIndex = 0;
+  _PreviewMode _mode = _PreviewMode.plan;
   bool _recalculating = false;
   bool _needsRecalc = false;
+  final LocationTrackerSource _locationTracker = const NativeLocationTrackerSource();
+  LocationPermissionStatus _locationPermission = LocationPermissionStatus.notDetermined;
+  bool _locating = false;
+  String _locationStatusMsg = '';
+  Timer? _gpsPollTimer;
   late final ScrollController _scrollController;
   final ScrollController _dayStripController = ScrollController();
   final GlobalKey _listKey = GlobalKey();
@@ -101,6 +115,7 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
 
   @override
   void dispose() {
+    _gpsPollTimer?.cancel();
     _prices.removeListener(_onPricesChanged);
     _weather.removeListener(_onWeatherChanged);
     _scrollController.dispose();
@@ -270,6 +285,8 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
     final hasHome = days
         .map((d) => d.locations.any((l) => l.type == LocationType.home))
         .toList();
+    final activeDay = days[_activeDayIndex];
+    final activeTimeline = ElementTimelineEngine.buildDayTimeline(activeDay);
 
     return Scaffold(
       backgroundColor: PreviewColors.pageBg,
@@ -304,6 +321,9 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
                 scrollController: days.length > 7 ? _dayStripController : null,
               ),
             ),
+            _buildModeSwitcher(),
+            if (_mode == _PreviewMode.go) _buildLiveModePanel(activeDay, activeTimeline),
+            if (_mode == _PreviewMode.memory) _buildMemoryModePanel(activeTimeline),
             _buildWorkspaceQuickStrip(),
             if (_needsRecalc) _buildRecalcPromptBanner(),
             PriceRefreshBar(
@@ -334,7 +354,7 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
                   controller: _scrollController,
                   padding: const EdgeInsets.fromLTRB(0, 0, 0, 96),
                   children: [
-                    for (var i = 0; i < days.length; i++) _buildDaySection(i, days[i]),
+                    for (var i = 0; i < days.length; i++) _buildDaySection(i, days[i], days),
                     _buildTripCostFooter(days),
                   ],
                 ),
@@ -356,23 +376,35 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
     );
   }
 
-  Widget _buildDaySection(int index, TripDay day) {
-    // 【T04】当日只算一次校验结果：checker 会重建整条时刻链，
-    // 若在每张卡片里各调一次就是 O(n²)，且同一天可能算出两份不同结论。
+  Widget _buildDaySection(int index, TripDay day, List<TripDay> allDays) {
+    // 【T04】当日只算一次校验结果与双轨时间轴视图：避免 build 内重复计算。
     final result = checkItineraryDay(day);
+    final timeline = ElementTimelineEngine.buildDayTimeline(day);
     final slots = result.slots;
     final isTripStartDay = day.dayNumber == 1;
+    final isLive = _mode == _PreviewMode.go;
+    final isMemory = _mode == _PreviewMode.memory;
 
     final rows = <Widget>[];
     for (var k = 0; k < slots.length; k++) {
       final s = slots[k];
       final loc = s.location;
+      final pointView = timeline.pointViewFor(loc.id);
       // 独立的「线」组件：在目标点之前显式呈现跨城大交通卡或同城转场胶囊，点击可直接编辑班次/交通方式
       if (loc.transport != null) {
+        final edge = loc.transport!;
+        final lineView = timeline.lineViewFor(edge.id);
         rows.add(
           TransportConnector(
-            transport: loc.transport!,
+            transport: edge,
+            dualTrackView: lineView,
+            isLiveMode: isLive,
+            isMemoryMode: isMemory,
             onTap: () => _editTransportEdge(loc),
+            onOpenPhotos: edge.photoIds.isNotEmpty
+                ? () => _openPhotoAlbum(initialTransportId: edge.id)
+                : null,
+            onRecordActual: isLive ? () => _recordLineActualTime(day, loc, edge) : null,
           ),
         );
       }
@@ -380,7 +412,13 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
         TimelineRow(
           // ⛔ 不用 `% 1440` 后再显示：跨午夜时 1470 分钟要显示"次日 00:30"，
           //    绕回成 00:30 会让用户以为当天凌晨就结束了（CH-04 的意义正在于此）。
-          timeText: _clockText(s.arrival),
+          timeText: _clockText(
+            (isLive || isMemory) && pointView?.actualArrive != null
+                ? pointView!.actualArrive
+                : (isLive && pointView?.effectiveArrive != null
+                    ? pointView!.effectiveArrive
+                    : s.arrival),
+          ),
           dotColor: TimelineRow.dotColorOf(loc, isTripStart: isTripStartDay && k == 0),
           child: LocationCard(
             location: loc,
@@ -410,10 +448,40 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
             onOpenPhotos: () => _openPhotoAlbum(initialLocationId: loc.id),
             // 乘数唯一出口（PR-10）：票价 `¥553×2` 用它，widget 不自己算人数
             peopleCount: _priceSource.peopleCount(widget.trip),
+            dualTrackView: pointView,
+            isLiveMode: isLive,
+            isMemoryMode: isMemory,
+            onRecordArrival: isLive ? () => _recordPointActualTime(day, loc, isArrival: true) : null,
+            onRecordLeave: isLive && !loc.isBoundaryMirror
+                ? () => _recordPointActualTime(day, loc, isArrival: false)
+                : null,
           ),
         ),
       );
       rows.add(const SizedBox(height: 7));
+    }
+
+    // 跨天住宿铰链桥：连接当日 nightStay 酒店与次晨 dayStart 酒店
+    OvernightHingeBridge? bridge;
+    if (index + 1 < allDays.length) {
+      final nextDay = allDays[index + 1];
+      Location? nightHotel;
+      for (var i = day.locations.length - 1; i >= 0; i--) {
+        final l = day.locations[i];
+        if (l.type == LocationType.hotel && !l.isDayStartAnchor) {
+          nightHotel = l;
+          break;
+        }
+      }
+      if (nightHotel != null) {
+        final nextFirst = nextDay.locations.isNotEmpty ? nextDay.locations.first : null;
+        bridge = OvernightHingeBridge(
+          fromDayNumber: day.dayNumber,
+          toDayNumber: nextDay.dayNumber,
+          hotelName: nightHotel.name,
+          nextStartTime: nextFirst?.arrivalTime,
+        );
+      }
     }
 
     return Column(
@@ -433,6 +501,7 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
         else
           TimelineBlock(rows: rows),
         DayCostBar(cost: _costOf(day)),
+        if (bridge != null) bridge,
       ],
     );
   }
@@ -1550,6 +1619,386 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
     );
   }
 
+  // ---------------- 三态切换与双轨实时感知 ----------------
+
+  Widget _buildModeSwitcher() {
+    Widget tab(_PreviewMode m, String label, IconData icon) {
+      final active = _mode == m;
+      return Expanded(
+        child: GestureDetector(
+          onTap: () => _switchMode(m),
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 180),
+            padding: const EdgeInsets.symmetric(vertical: 7),
+            decoration: BoxDecoration(
+              color: active ? OctopusColors.primary : Colors.transparent,
+              borderRadius: BorderRadius.circular(9),
+            ),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Icon(icon, size: 13.5, color: active ? Colors.white : OctopusColors.ink),
+                const SizedBox(width: 4),
+                Text(
+                  label,
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                    color: active ? Colors.white : OctopusColors.ink,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Container(
+      color: Colors.white,
+      padding: const EdgeInsets.fromLTRB(10, 8, 10, 4),
+      child: Container(
+        padding: const EdgeInsets.all(3),
+        decoration: BoxDecoration(
+          color: const Color(0xFFF2F3F9),
+          borderRadius: BorderRadius.circular(11),
+        ),
+        child: Row(
+          children: [
+            tab(_PreviewMode.plan, '规划', Icons.edit_calendar_outlined),
+            tab(_PreviewMode.go, '出行', Icons.my_location_rounded),
+            tab(_PreviewMode.memory, '回忆', Icons.auto_awesome_outlined),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _switchMode(_PreviewMode next) async {
+    if (_mode == next) return;
+    setState(() {
+      _mode = next;
+      _anchor.markDirty();
+    });
+    _gpsPollTimer?.cancel();
+    _gpsPollTimer = null;
+
+    if (next == _PreviewMode.go) {
+      final perm = await _locationTracker.checkPermission();
+      if (!mounted) return;
+      setState(() => _locationPermission = perm);
+      if (perm == LocationPermissionStatus.granted) {
+        await _sampleGpsOnce(silentIfNoChange: true);
+        if (!mounted || _mode != _PreviewMode.go) return;
+        _gpsPollTimer = Timer.periodic(const Duration(seconds: 25), (_) {
+          if (mounted && _mode == _PreviewMode.go) {
+            _sampleGpsOnce(silentIfNoChange: true);
+          }
+        });
+      }
+    }
+  }
+
+  Future<void> _requestLocationAndTrack() async {
+    final perm = await _locationTracker.requestPermission();
+    if (!mounted) return;
+    setState(() => _locationPermission = perm);
+    if (perm == LocationPermissionStatus.granted) {
+      await _sampleGpsOnce();
+      _gpsPollTimer?.cancel();
+      _gpsPollTimer = Timer.periodic(const Duration(seconds: 25), (_) {
+        if (mounted && _mode == _PreviewMode.go) {
+          _sampleGpsOnce(silentIfNoChange: true);
+        }
+      });
+    } else {
+      setState(() {
+        _locationStatusMsg = '未获得定位权限，已自动降级为「手动打卡 / 照片 EXIF 反推」辅助模式';
+      });
+    }
+  }
+
+  Future<void> _sampleGpsOnce({bool silentIfNoChange = false}) async {
+    if (_locating) return;
+    setState(() => _locating = true);
+    try {
+      final pos = await _locationTracker.getCurrentPosition();
+      if (!mounted) return;
+      if (pos == null) {
+        if (!silentIfNoChange) {
+          setState(() => _locationStatusMsg = '暂未获取到有效 GPS 信号，可先手动记录到达/离开');
+        }
+        return;
+      }
+      final days = _days;
+      final day = days[_activeDayIndex];
+      final outcome = ElementTimelineEngine.applyGpsPosition(
+        day: day,
+        latitude: pos.latitude,
+        longitude: pos.longitude,
+        timestamp: pos.timestamp,
+      );
+      if (outcome.changed) {
+        _persistDays(days);
+        await context.read<TripProvider>().updateTrip(widget.trip);
+      }
+      if (!mounted) return;
+      setState(() {
+        _locationStatusMsg = outcome.message;
+        _anchor.markDirty();
+      });
+      if (outcome.changed) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(outcome.message)));
+      }
+    } finally {
+      if (mounted) setState(() => _locating = false);
+    }
+  }
+
+  Widget _buildLiveModePanel(TripDay activeDay, DayElementTimeline timeline) {
+    final permGranted = _locationPermission == LocationPermissionStatus.granted;
+    final delay = timeline.currentDelayMinutes ?? 0;
+    final delayChipText = delay > 3
+        ? '当前晚 $delay 分钟'
+        : (delay < -3 ? '当前早 ${-delay} 分钟' : '当前进度准点');
+    final delayColor = delay > 10
+        ? const Color(0xFFB26A00)
+        : (delay < -3 ? OctopusColors.primaryInk : const Color(0xFF1B8F5E));
+
+    return Container(
+      color: Colors.white,
+      padding: const EdgeInsets.fromLTRB(10, 4, 10, 6),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
+            decoration: BoxDecoration(
+              color: permGranted ? const Color(0xFFEAF9F2) : const Color(0xFFFFF8E1),
+              borderRadius: BorderRadius.circular(11),
+            ),
+            child: Row(
+              children: [
+                Icon(
+                  permGranted ? Icons.gps_fixed_rounded : Icons.gps_off_rounded,
+                  size: 16,
+                  color: permGranted ? const Color(0xFF1B8F5E) : const Color(0xFFB26A00),
+                ),
+                const SizedBox(width: 7),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        permGranted
+                            ? 'GPS 位置感知中 · $delayChipText'
+                            : '未开启定位权限 · 已切换照片/手动辅助',
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w700,
+                          color: permGranted ? delayColor : const Color(0xFF7A4F01),
+                        ),
+                      ),
+                      if (_locationStatusMsg.isNotEmpty) ...[
+                        const SizedBox(height: 1.5),
+                        Text(
+                          _locationStatusMsg,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontSize: 10.5, color: PreviewColors.sub),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 6),
+                TextButton(
+                  onPressed: _locating
+                      ? null
+                      : (permGranted ? () => _sampleGpsOnce() : _requestLocationAndTrack),
+                  style: TextButton.styleFrom(
+                    backgroundColor: permGranted ? const Color(0xFF1B8F5E) : OctopusColors.primary,
+                    foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                    minimumSize: Size.zero,
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                  ),
+                  child: Text(
+                    _locating ? '定位中…' : (permGranted ? '立即感知' : '开启定位'),
+                    style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          for (final alert in timeline.alerts)
+            Container(
+              margin: const EdgeInsets.only(top: 5),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              decoration: BoxDecoration(
+                color: alert.severity == LiveDelaySeverity.critical
+                    ? const Color(0xFFFFEBEE)
+                    : const Color(0xFFFFF3E0),
+                borderRadius: BorderRadius.circular(9),
+              ),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Icon(
+                    Icons.warning_amber_rounded,
+                    size: 14,
+                    color: alert.severity == LiveDelaySeverity.critical
+                        ? const Color(0xFFC62828)
+                        : const Color(0xFFB26A00),
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      '${alert.title}：${alert.message}',
+                      style: TextStyle(
+                        fontSize: 11,
+                        height: 1.3,
+                        fontWeight: FontWeight.w600,
+                        color: alert.severity == LiveDelaySeverity.critical
+                            ? const Color(0xFFB71C1C)
+                            : const Color(0xFF7A4F01),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildMemoryModePanel(DayElementTimeline timeline) {
+    final total = timeline.elements.length;
+    final pH = (timeline.totalPlannedDuration / 60.0).toStringAsFixed(1);
+    final aH = (timeline.totalActualDuration / 60.0).toStringAsFixed(1);
+    return Container(
+      color: Colors.white,
+      padding: const EdgeInsets.fromLTRB(10, 4, 10, 6),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+        decoration: BoxDecoration(
+          color: const Color(0xFFEEF0FF),
+          borderRadius: BorderRadius.circular(11),
+        ),
+        child: Row(
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'D${timeline.dayNumber} 双轨复盘 · 已完成 ${timeline.completedCount}/$total 个元素',
+                    style: const TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w700,
+                      color: OctopusColors.primaryInk,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    '预计 ${pH}h vs 真实 ${aH}h · 📍${timeline.gpsCount} 📷${timeline.photoCount} ✋${timeline.manualCount}',
+                    style: const TextStyle(fontSize: 10.5, color: PreviewColors.sub),
+                  ),
+                ],
+              ),
+            ),
+            TextButton(
+              onPressed: () => _openPhotoAlbum(),
+              style: TextButton.styleFrom(
+                backgroundColor: OctopusColors.primary,
+                foregroundColor: Colors.white,
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                minimumSize: Size.zero,
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+              ),
+              child: const Text('照片反推/相册', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700)),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _recordPointActualTime(TripDay day, Location loc, {required bool isArrival}) async {
+    final baseStr = isArrival ? (loc.actualArrivalTime ?? loc.arrivalTime) : (loc.actualLeaveTime ?? loc.leaveTime);
+    final baseMin = parseClockMinutes(baseStr);
+    final now = TimeOfDay.now();
+    final initial = baseMin != null
+        ? TimeOfDay(hour: (baseMin ~/ 60) % 24, minute: baseMin % 60)
+        : now;
+    final picked = await showTimePicker(
+      context: context,
+      initialTime: initial,
+      helpText: isArrival ? '记录「${loc.name}」真实到达时间' : '记录「${loc.name}」真实离开时间',
+    );
+    if (picked == null || !mounted) return;
+    final hhmm = '${picked.hour.toString().padLeft(2, '0')}:${picked.minute.toString().padLeft(2, '0')}';
+    final ok = isArrival
+        ? ElementTimelineEngine.recordPointArrival(day, loc.id, hhmm, source: ActualTimeSource.manual)
+        : ElementTimelineEngine.recordPointLeave(day, loc.id, hhmm, source: ActualTimeSource.manual);
+    if (!ok) return;
+    _persistDays(_days);
+    await context.read<TripProvider>().updateTrip(widget.trip);
+    if (!mounted) return;
+    setState(_anchor.markDirty);
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('已记录「${loc.name}」${isArrival ? '到达' : '离开'} $hhmm（已联动相邻交通线）')),
+    );
+  }
+
+  Future<void> _recordLineActualTime(TripDay day, Location loc, Transport edge) async {
+    final depCtrl = TextEditingController(text: edge.actualDepartureTime ?? edge.departureTime ?? '');
+    final arrCtrl = TextEditingController(text: edge.actualArrivalTime ?? edge.arrivalTime ?? '');
+    final saved = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('记录「${edge.displayName} → ${loc.name}」真实时间', style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold)),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextField(
+              controller: depCtrl,
+              decoration: const InputDecoration(labelText: '真实出发/上车时间 (HH:mm)', border: OutlineInputBorder()),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: arrCtrl,
+              decoration: const InputDecoration(labelText: '真实抵达/下车时间 (HH:mm)', border: OutlineInputBorder()),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
+          TextButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('保存')),
+        ],
+      ),
+    );
+    final dep = depCtrl.text.trim();
+    final arr = arrCtrl.text.trim();
+    depCtrl.dispose();
+    arrCtrl.dispose();
+    if (saved != true || !mounted) return;
+    ElementTimelineEngine.recordLineTiming(
+      day,
+      edge.id,
+      depHHmm: dep.isEmpty ? null : dep,
+      arrHHmm: arr.isEmpty ? null : arr,
+      source: ActualTimeSource.manual,
+    );
+    _persistDays(_days);
+    await context.read<TripProvider>().updateTrip(widget.trip);
+    if (!mounted) return;
+    setState(_anchor.markDirty);
+  }
+
   // ---------------- 一站式工作台快捷条 & 动态重算 ----------------
 
   Widget _buildWorkspaceQuickStrip() {
@@ -1772,13 +2221,14 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
     setState(_anchor.markDirty);
   }
 
-  Future<void> _openPhotoAlbum({String? initialLocationId}) async {
+  Future<void> _openPhotoAlbum({String? initialLocationId, String? initialTransportId}) async {
     await Navigator.push(
       context,
       MaterialPageRoute(
         builder: (_) => TripPhotoAlbumPage(
           trip: widget.trip,
           initialLocationId: initialLocationId,
+          initialTransportId: initialTransportId,
         ),
       ),
     );
