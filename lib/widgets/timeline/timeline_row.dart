@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../../design_craft/craft_tokens.dart';
 import '../../models/trip_models.dart';
 import '../../theme/preview_theme.dart';
 
@@ -36,7 +37,7 @@ class TimelineRow extends StatelessWidget {
             child: Text(
               timeText ?? '',
               textAlign: TextAlign.right,
-              style: PreviewText.timeCol,
+              style: PreviewText.timeCol.copyWith(fontFeatures: CraftTypography.tabularFeatures),
             ),
           ),
         ),

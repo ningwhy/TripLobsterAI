@@ -13,6 +13,7 @@ import '../services/price_source.dart';
 import '../services/weather_repository.dart';
 import '../theme/octopus_theme.dart';
 import '../theme/preview_theme.dart';
+import '../design_craft/design_craft.dart';
 import '../utils/cost_aggregator.dart';
 import '../utils/booking_manifest.dart';
 import '../utils/date_fix.dart';
@@ -79,6 +80,7 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
   _PreviewMode _mode = _PreviewMode.plan;
   bool _recalculating = false;
   bool _needsRecalc = false;
+  String? _dissolvingLocationId;
   final LocationTrackerSource _locationTracker = const NativeLocationTrackerSource();
   LocationPermissionStatus _locationPermission = LocationPermissionStatus.notDetermined;
   bool _locating = false;
@@ -363,14 +365,39 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
           ],
         ),
       ),
-      floatingActionButton: Column(
-        mainAxisAlignment: MainAxisAlignment.end,
-        children: [
-          _fab(Icons.map_outlined, const Color(0xFFFF9F43), () {
-            Navigator.push(context, MaterialPageRoute(builder: (_) => TripMapPage(trip: widget.trip)));
-          }),
-          const SizedBox(height: 12),
-          _fab(Icons.add, PreviewColors.teal, _addLocationToDay),
+      floatingActionButton: GooeyActionMenu(
+        primaryColor: OctopusColors.primary,
+        secondaryColor: OctopusColors.primaryDeep,
+        items: [
+          GooeyActionItem(
+            icon: Icons.auto_awesome_rounded,
+            label: '灵感库',
+            color: CraftPalette.warn,
+            onTap: () => Navigator.of(context).push(
+              CircularRevealRoute<void>(
+                centerOffset: Offset(
+                  MediaQuery.of(context).size.width - 44,
+                  MediaQuery.of(context).size.height - 84,
+                ),
+                page: const CraftShowcasePage(),
+              ),
+            ),
+          ),
+          GooeyActionItem(
+            icon: Icons.map_rounded,
+            label: '路线图',
+            color: const Color(0xFF3B82F6),
+            onTap: () => Navigator.push(
+              context,
+              MaterialPageRoute(builder: (_) => TripMapPage(trip: widget.trip)),
+            ),
+          ),
+          GooeyActionItem(
+            icon: Icons.add_location_alt_rounded,
+            label: '加站点',
+            color: PreviewColors.teal,
+            onTap: _addLocationToDay,
+          ),
         ],
       ),
     );
@@ -408,53 +435,70 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
           ),
         );
       }
-      rows.add(
-        TimelineRow(
-          // ⛔ 不用 `% 1440` 后再显示：跨午夜时 1470 分钟要显示"次日 00:30"，
-          //    绕回成 00:30 会让用户以为当天凌晨就结束了（CH-04 的意义正在于此）。
-          timeText: _clockText(
-            (isLive || isMemory) && pointView?.actualArrive != null
-                ? pointView!.actualArrive
-                : (isLive && pointView?.effectiveArrive != null
-                    ? pointView!.effectiveArrive
-                    : s.arrival),
-          ),
-          dotColor: TimelineRow.dotColorOf(loc, isTripStart: isTripStartDay && k == 0),
-          child: LocationCard(
-            location: loc,
-            arrivalText: _clockText(s.arrival),
-            leaveText: _clockText(s.leave),
-            quote: _quoteOf(loc),
-            // 酒店/景点本轮无价格源 → 不渲染徽章（渲染出来必然是"暂无参考价"，是噪音）
-            showPrice: _priceSource.supports(loc),
-            // 该地点的唯一主问题（去重已在 checker 内完成）
-            issue: primaryIssueForLocation(result, loc.id),
-            onTap: () => _showLocationSheet(loc),
-            onOta: () => _openOta(loc),
-            onEditStay: () => _editStay(loc),
-            onRemove: () => _removeLocation(loc),
-            // 【TL-10 回归】旧版判据是「过滤掉自己之后还有候选」，不是「原始长度 > 1」。
-            // 当 hotelCandidates 里不含当前酒店时，旧版能换、新版会误判为不能换。
-            onSwitchHotel:
-                loc.type == LocationType.hotel &&
-                        (loc.hotelCandidates ?? const <Map<String, dynamic>>[])
-                            .where((c) => c['name'] != loc.name)
-                            .isNotEmpty
-                    ? () => _showHotelSwitch(loc)
-                    : null,
-            // 手填补录：**不受 supports() 限制** —— 酒店/景点恰恰最需要它
-            onManualCost: () => _editManualCost(loc),
-            onEditExperience: () => _editExperienceNote(loc),
-            onOpenPhotos: () => _openPhotoAlbum(initialLocationId: loc.id),
-            // 乘数唯一出口（PR-10）：票价 `¥553×2` 用它，widget 不自己算人数
-            peopleCount: _priceSource.peopleCount(widget.trip),
-            dualTrackView: pointView,
-            isLiveMode: isLive,
-            isMemoryMode: isMemory,
-            onRecordArrival: isLive ? () => _recordPointActualTime(day, loc, isArrival: true) : null,
-            onRecordLeave: isLive && !loc.isBoundaryMirror
-                ? () => _recordPointActualTime(day, loc, isArrival: false)
+      final isActiveLiveStop = isLive &&
+          !loc.isBoundaryMirror &&
+          loc.actualArrivalTime != null &&
+          loc.actualLeaveTime == null;
+      final cardWidget = LocationCard(
+        location: loc,
+        arrivalText: _clockText(s.arrival),
+        leaveText: _clockText(s.leave),
+        quote: _quoteOf(loc),
+        // 酒店/景点本轮无价格源 → 不渲染徽章（渲染出来必然是"暂无参考价"，是噪音）
+        showPrice: _priceSource.supports(loc),
+        // 该地点的唯一主问题（去重已在 checker 内完成）
+        issue: primaryIssueForLocation(result, loc.id),
+        onTap: () => _showLocationSheet(loc),
+        onOta: () => _openOta(loc),
+        onEditStay: () => _editStay(loc),
+        onRemove: () => _removeLocation(loc),
+        // 【TL-10 回归】旧版判据是「过滤掉自己之后还有候选」，不是「原始长度 > 1」。
+        // 当 hotelCandidates 里不含当前酒店时，旧版能换、新版会误判为不能换。
+        onSwitchHotel:
+            loc.type == LocationType.hotel &&
+                    (loc.hotelCandidates ?? const <Map<String, dynamic>>[])
+                        .where((c) => c['name'] != loc.name)
+                        .isNotEmpty
+                ? () => _showHotelSwitch(loc)
                 : null,
+        // 手填补录：**不受 supports() 限制** —— 酒店/景点恰恰最需要它
+        onManualCost: () => _editManualCost(loc),
+        onEditExperience: () => _editExperienceNote(loc),
+        onOpenPhotos: () => _openPhotoAlbum(initialLocationId: loc.id),
+        // 乘数唯一出口（PR-10）：票价 `¥553×2` 用它，widget 不自己算人数
+        peopleCount: _priceSource.peopleCount(widget.trip),
+        dualTrackView: pointView,
+        isLiveMode: isLive,
+        isMemoryMode: isMemory,
+        onRecordArrival: isLive ? () => _recordPointActualTime(day, loc, isArrival: true) : null,
+        onRecordLeave: isLive && !loc.isBoundaryMirror
+            ? () => _recordPointActualTime(day, loc, isArrival: false)
+            : null,
+      );
+      rows.add(
+        ParticleDissolve(
+          dissolving: _dissolvingLocationId == loc.id,
+          onDissolved: () => _commitRemoveLocation(loc),
+          child: TimelineRow(
+            // ⛔ 不用 `% 1440` 后再显示：跨午夜时 1470 分钟要显示"次日 00:30"，
+            //    绕回成 00:30 会让用户以为当天凌晨就结束了（CH-04 的意义正在于此）。
+            timeText: _clockText(
+              (isLive || isMemory) && pointView?.actualArrive != null
+                  ? pointView!.actualArrive
+                  : (isLive && pointView?.effectiveArrive != null
+                      ? pointView!.effectiveArrive
+                      : s.arrival),
+            ),
+            dotColor: TimelineRow.dotColorOf(loc, isTripStart: isTripStartDay && k == 0),
+            child: isActiveLiveStop
+                ? BorderBeamCard(
+                    borderRadius: 12,
+                    strokeWidth: 1.6,
+                    primaryColor: OctopusColors.primary,
+                    secondaryColor: CraftPalette.beamSecondary,
+                    child: cardWidget,
+                  )
+                : cardWidget,
           ),
         ),
       );
@@ -698,22 +742,6 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
     );
   }
 
-  Widget _fab(IconData icon, Color color, VoidCallback onTap) {
-    return GestureDetector(
-      onTap: onTap,
-      child: Container(
-        width: 48,
-        height: 48,
-        decoration: BoxDecoration(
-          color: color,
-          shape: BoxShape.circle,
-          boxShadow: [BoxShadow(color: color.withValues(alpha: 0.35), blurRadius: 10, offset: const Offset(0, 4))],
-        ),
-        child: Icon(icon, color: Colors.white, size: 24),
-      ),
-    );
-  }
-
   // ---------------- 业务动作 ----------------
 
   Future<void> _refreshPrices() async {
@@ -787,35 +815,72 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
     );
   }
 
-  Future<void> _removeLocation(Location loc) async {
+  void _removeLocation(Location loc) {
     if (loc.fixed) {
       // 【裁 4】必去点保护由客户端维护
+      CraftSfx.play(CraftSoundCue.warning);
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('「${loc.name}」是必去点，不能移除')),
       );
       return;
     }
+    if (_dissolvingLocationId != null) return;
+    setState(() => _dissolvingLocationId = loc.id);
+  }
+
+  Future<void> _commitRemoveLocation(Location loc) async {
     final days = _days;
-    var removed = false;
+    int? removedDayIdx;
+    int? removedPos;
     for (var di = 0; di < days.length; di++) {
       final list = List<Location>.from(days[di].locations);
-      final before = list.length;
-      list.removeWhere((l) => l.id == loc.id);
-      if (list.length != before) {
+      final idx = list.indexWhere((l) => l.id == loc.id);
+      if (idx >= 0) {
+        removedDayIdx = di;
+        removedPos = idx;
+        list.removeAt(idx);
         days[di] = TripDay(id: days[di].id, date: days[di].date, dayNumber: days[di].dayNumber, locations: list);
-        removed = true;
         break;
       }
     }
-    if (!removed) return;
+    if (removedDayIdx == null || removedPos == null) {
+      if (mounted) setState(() => _dissolvingLocationId = null);
+      return;
+    }
+    final provider = context.read<TripProvider>();
     _persistDays(days);
-    await context.read<TripProvider>().updateTrip(widget.trip);
+    await provider.updateTrip(widget.trip);
     if (!mounted) return;
     setState(() {
+      _dissolvingLocationId = null;
       _needsRecalc = true;
       _anchor.markDirty();
     });
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('已移除「${loc.name}」')));
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('已移除「${loc.name}」'),
+        action: SnackBarAction(
+          label: '撤销',
+          onPressed: () async {
+            final restoreDays = _days;
+            if (removedDayIdx! < restoreDays.length) {
+              final list = List<Location>.from(restoreDays[removedDayIdx].locations);
+              final insertAt = removedPos!.clamp(0, list.length);
+              list.insert(insertAt, loc);
+              restoreDays[removedDayIdx] = TripDay(
+                id: restoreDays[removedDayIdx].id,
+                date: restoreDays[removedDayIdx].date,
+                dayNumber: restoreDays[removedDayIdx].dayNumber,
+                locations: list,
+              );
+              _persistDays(restoreDays);
+              await provider.updateTrip(widget.trip);
+              if (mounted) setState(_anchor.markDirty);
+            }
+          },
+        ),
+      ),
+    );
   }
 
   /// 手动补录实付金额（评审 2026-10-10 建议）
@@ -1034,28 +1099,128 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
     final cands = (loc.hotelCandidates ?? []).where((c) => c['name'] != loc.name).toList();
     showModalBottomSheet(
       context: context,
-      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
+      backgroundColor: CraftPalette.canvas,
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
       builder: (ctx) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Padding(
-              padding: EdgeInsets.fromLTRB(20, 16, 20, 4),
-              child: Text('换一家（AI 已按位置/口碑/星级/预算筛过）',
-                  style: TextStyle(fontSize: 12, color: PreviewColors.sub)),
-            ),
-            ...cands.map((c) => ListTile(
-                  dense: true,
-                  leading: const Icon(Icons.hotel_rounded, size: 20, color: PreviewColors.green2),
-                  title: Text(c['name']?.toString() ?? '', style: const TextStyle(fontSize: 14)),
-                  subtitle: Text(c['reason']?.toString() ?? '', style: PreviewText.cardMeta),
-                  onTap: () {
-                    Navigator.pop(ctx);
-                    _switchHotel(loc, c);
-                  },
-                )),
-            const SizedBox(height: 8),
-          ],
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Center(
+                child: Container(
+                  width: 36,
+                  height: 4,
+                  margin: const EdgeInsets.only(bottom: 12),
+                  decoration: BoxDecoration(
+                    color: CraftPalette.hairline,
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                ),
+              ),
+              const Text(
+                '左右滑动切换候选酒店',
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 14, fontWeight: FontWeight.w800, color: CraftPalette.ink),
+              ),
+              const SizedBox(height: 2),
+              const Text(
+                'AI 已按位置 / 口碑 / 星级 / 预算筛选（切换后次日出发自动联动）',
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 11, color: CraftPalette.inkSub),
+              ),
+              const SizedBox(height: 14),
+              StackedCardDeck<Map<String, dynamic>>(
+                height: 162,
+                items: cands,
+                itemBuilder: (_, c, idx, isFront) {
+                  final rating = c['rating'];
+                  return Container(
+                    width: double.infinity,
+                    height: 132,
+                    padding: const EdgeInsets.all(15),
+                    decoration: BoxDecoration(
+                      color: CraftPalette.surface,
+                      borderRadius: BorderRadius.circular(18),
+                      border: Border.all(
+                        color: isFront ? OctopusColors.primary.withValues(alpha: 0.35) : CraftPalette.hairline,
+                      ),
+                      boxShadow: CraftShadows.floating(),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Container(
+                              width: 30,
+                              height: 30,
+                              decoration: BoxDecoration(
+                                color: OctopusColors.primarySoft,
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                              child: const Icon(Icons.hotel_rounded, size: 17, color: OctopusColors.primary),
+                            ),
+                            const SizedBox(width: 9),
+                            Expanded(
+                              child: Text(
+                                c['name']?.toString() ?? '',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w800, color: CraftPalette.ink),
+                              ),
+                            ),
+                            if (rating != null)
+                              Text(
+                                '★ $rating',
+                                style: CraftTypography.tabular(fontSize: 12, color: CraftPalette.warn),
+                              ),
+                          ],
+                        ),
+                        const SizedBox(height: 7),
+                        Text(
+                          c['reason']?.toString() ?? c['address']?.toString() ?? '精选同档位住宿',
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontSize: 11.5, color: CraftPalette.inkSub, height: 1.35),
+                        ),
+                        const Spacer(),
+                        Row(
+                          children: [
+                            Text(
+                              '候选 ${idx + 1}/${cands.length}',
+                              style: CraftTypography.tabular(fontSize: 10.5, fontWeight: FontWeight.w500, color: CraftPalette.inkDim),
+                            ),
+                            const Spacer(),
+                            if (isFront)
+                              JellyTap(
+                                sound: CraftSoundCue.success,
+                                onTap: () {
+                                  Navigator.pop(ctx);
+                                  _switchHotel(loc, c);
+                                },
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                                  decoration: BoxDecoration(
+                                    color: OctopusColors.primary,
+                                    borderRadius: BorderRadius.circular(9),
+                                  ),
+                                  child: const Text(
+                                    '选定这家',
+                                    style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: Colors.white),
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  );
+                },
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -1622,54 +1787,45 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
   // ---------------- 三态切换与双轨实时感知 ----------------
 
   Widget _buildModeSwitcher() {
-    Widget tab(_PreviewMode m, String label, IconData icon) {
-      final active = _mode == m;
-      return Expanded(
-        child: GestureDetector(
-          onTap: () => _switchMode(m),
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 180),
-            padding: const EdgeInsets.symmetric(vertical: 7),
-            decoration: BoxDecoration(
-              color: active ? OctopusColors.primary : Colors.transparent,
-              borderRadius: BorderRadius.circular(9),
-            ),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                Icon(icon, size: 13.5, color: active ? Colors.white : OctopusColors.ink),
-                const SizedBox(width: 4),
-                Text(
-                  label,
-                  style: TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w700,
-                    color: active ? Colors.white : OctopusColors.ink,
-                  ),
-                ),
+    return Container(
+      color: Colors.white,
+      padding: const EdgeInsets.fromLTRB(10, 8, 8, 4),
+      child: Row(
+        children: [
+          Expanded(
+            child: SlidingSegmentedPill<_PreviewMode>(
+              value: _mode,
+              onChanged: _switchMode,
+              activeColor: OctopusColors.primary,
+              options: const [
+                SegmentedPillOption(value: _PreviewMode.plan, label: '规划', icon: Icons.edit_calendar_outlined),
+                SegmentedPillOption(value: _PreviewMode.go, label: '出行', icon: Icons.my_location_rounded),
+                SegmentedPillOption(value: _PreviewMode.memory, label: '回忆', icon: Icons.auto_awesome_outlined),
               ],
             ),
           ),
-        ),
-      );
-    }
-
-    return Container(
-      color: Colors.white,
-      padding: const EdgeInsets.fromLTRB(10, 8, 10, 4),
-      child: Container(
-        padding: const EdgeInsets.all(3),
-        decoration: BoxDecoration(
-          color: const Color(0xFFF2F3F9),
-          borderRadius: BorderRadius.circular(11),
-        ),
-        child: Row(
-          children: [
-            tab(_PreviewMode.plan, '规划', Icons.edit_calendar_outlined),
-            tab(_PreviewMode.go, '出行', Icons.my_location_rounded),
-            tab(_PreviewMode.memory, '回忆', Icons.auto_awesome_outlined),
-          ],
-        ),
+          const SizedBox(width: 6),
+          ValueListenableBuilder<bool>(
+            valueListenable: CraftSfx.enabledNotifier,
+            builder: (_, on, __) => InkWell(
+              borderRadius: BorderRadius.circular(9),
+              onTap: CraftSfx.toggleEnabled,
+              child: Container(
+                width: 34,
+                height: 34,
+                decoration: BoxDecoration(
+                  color: CraftPalette.surfaceMuted,
+                  borderRadius: BorderRadius.circular(9),
+                ),
+                child: Icon(
+                  on ? Icons.volume_up_rounded : Icons.volume_off_rounded,
+                  size: 16,
+                  color: on ? OctopusColors.primary : CraftPalette.inkDim,
+                ),
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -1748,6 +1904,7 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
         _anchor.markDirty();
       });
       if (outcome.changed) {
+        CraftSfx.play(CraftSoundCue.success);
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(outcome.message)));
       }
     } finally {
@@ -1759,11 +1916,11 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
     final permGranted = _locationPermission == LocationPermissionStatus.granted;
     final delay = timeline.currentDelayMinutes ?? 0;
     final delayChipText = delay > 3
-        ? '当前晚 $delay 分钟'
-        : (delay < -3 ? '当前早 ${-delay} 分钟' : '当前进度准点');
-    final delayColor = delay > 10
-        ? const Color(0xFFB26A00)
-        : (delay < -3 ? OctopusColors.primaryInk : const Color(0xFF1B8F5E));
+        ? '晚 $delay 分钟'
+        : (delay < -3 ? '早 ${-delay} 分钟' : '准点');
+    final statusColor = timeline.alerts.any((a) => a.severity == LiveDelaySeverity.critical)
+        ? CraftPalette.danger
+        : (!permGranted || delay > 10 ? CraftPalette.warn : CraftPalette.ok);
 
     return Container(
       color: Colors.white,
@@ -1771,104 +1928,96 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
-            decoration: BoxDecoration(
-              color: permGranted ? const Color(0xFFEAF9F2) : const Color(0xFFFFF8E1),
-              borderRadius: BorderRadius.circular(11),
-            ),
-            child: Row(
+          DynamicIslandPill(
+            statusColor: statusColor,
+            initiallyExpanded: timeline.alerts.isNotEmpty || !permGranted,
+            compact: Row(
               children: [
-                Icon(
-                  permGranted ? Icons.gps_fixed_rounded : Icons.gps_off_rounded,
-                  size: 16,
-                  color: permGranted ? const Color(0xFF1B8F5E) : const Color(0xFFB26A00),
+                Text(
+                  permGranted ? 'GPS 感知中' : '未开启定位 · 辅助模式',
+                  style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.w700),
                 ),
-                const SizedBox(width: 7),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        permGranted
-                            ? 'GPS 位置感知中 · $delayChipText'
-                            : '未开启定位权限 · 已切换照片/手动辅助',
-                        style: TextStyle(
-                          fontSize: 11.5,
-                          fontWeight: FontWeight.w700,
-                          color: permGranted ? delayColor : const Color(0xFF7A4F01),
-                        ),
-                      ),
-                      if (_locationStatusMsg.isNotEmpty) ...[
-                        const SizedBox(height: 1.5),
-                        Text(
-                          _locationStatusMsg,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(fontSize: 10.5, color: PreviewColors.sub),
-                        ),
-                      ],
-                    ],
-                  ),
-                ),
-                const SizedBox(width: 6),
-                TextButton(
-                  onPressed: _locating
-                      ? null
-                      : (permGranted ? () => _sampleGpsOnce() : _requestLocationAndTrack),
-                  style: TextButton.styleFrom(
-                    backgroundColor: permGranted ? const Color(0xFF1B8F5E) : OctopusColors.primary,
-                    foregroundColor: Colors.white,
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                    minimumSize: Size.zero,
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                  ),
-                  child: Text(
-                    _locating ? '定位中…' : (permGranted ? '立即感知' : '开启定位'),
-                    style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700),
+                const Spacer(),
+                Text(
+                  delayChipText,
+                  style: CraftTypography.tabular(
+                    fontSize: 11.5,
+                    color: delay > 10 ? const Color(0xFFFFCA80) : const Color(0xFF9BE8C8),
                   ),
                 ),
               ],
             ),
-          ),
-          for (final alert in timeline.alerts)
-            Container(
-              margin: const EdgeInsets.only(top: 5),
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-              decoration: BoxDecoration(
-                color: alert.severity == LiveDelaySeverity.critical
-                    ? const Color(0xFFFFEBEE)
-                    : const Color(0xFFFFF3E0),
-                borderRadius: BorderRadius.circular(9),
-              ),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Icon(
-                    Icons.warning_amber_rounded,
-                    size: 14,
-                    color: alert.severity == LiveDelaySeverity.critical
-                        ? const Color(0xFFC62828)
-                        : const Color(0xFFB26A00),
-                  ),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Text(
-                      '${alert.title}：${alert.message}',
-                      style: TextStyle(
-                        fontSize: 11,
-                        height: 1.3,
-                        fontWeight: FontWeight.w600,
-                        color: alert.severity == LiveDelaySeverity.critical
-                            ? const Color(0xFFB71C1C)
-                            : const Color(0xFF7A4F01),
+            expanded: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Icon(
+                      permGranted ? Icons.gps_fixed_rounded : Icons.gps_off_rounded,
+                      size: 15,
+                      color: statusColor,
+                    ),
+                    const SizedBox(width: 7),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            permGranted ? '实时 GPS 位置感知 · $delayChipText' : '未开启定位权限 · 已切换照片/手动辅助',
+                            style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: Colors.white),
+                          ),
+                          if (_locationStatusMsg.isNotEmpty) ...[
+                            const SizedBox(height: 2),
+                            Text(
+                              _locationStatusMsg,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(fontSize: 10.5, color: Colors.white.withValues(alpha: 0.72)),
+                            ),
+                          ],
+                        ],
                       ),
                     ),
+                    const SizedBox(width: 6),
+                    TextButton(
+                      onPressed: _locating
+                          ? null
+                          : (permGranted ? () => _sampleGpsOnce() : _requestLocationAndTrack),
+                      style: TextButton.styleFrom(
+                        backgroundColor: permGranted ? CraftPalette.ok : OctopusColors.primary,
+                        foregroundColor: Colors.white,
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                        minimumSize: Size.zero,
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                      ),
+                      child: Text(
+                        _locating ? '定位中…' : (permGranted ? '立即感知' : '开启定位'),
+                        style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700),
+                      ),
+                    ),
+                  ],
+                ),
+                if (timeline.alerts.isNotEmpty) const SizedBox(height: 8),
+                for (final alert in timeline.alerts)
+                  Container(
+                    margin: const EdgeInsets.only(top: 4),
+                    padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
+                    decoration: BoxDecoration(
+                      color: (alert.severity == LiveDelaySeverity.critical
+                              ? CraftPalette.danger
+                              : CraftPalette.warn)
+                          .withValues(alpha: 0.22),
+                      borderRadius: BorderRadius.circular(9),
+                    ),
+                    child: Text(
+                      '${alert.title}：${alert.message}',
+                      style: const TextStyle(fontSize: 10.5, height: 1.3, color: Colors.white, fontWeight: FontWeight.w600),
+                    ),
                   ),
-                ],
-              ),
+              ],
             ),
+          ),
         ],
       ),
     );

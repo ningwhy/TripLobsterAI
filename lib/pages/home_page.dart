@@ -6,6 +6,7 @@ import '../providers/trip_provider.dart';
 import '../models/trip_models.dart';
 import '../theme/app_colors.dart';
 import '../theme/octopus_theme.dart';
+import '../design_craft/design_craft.dart';
 import '../services/api_client.dart';
 import 'trip_create_page.dart';
 import 'trip_preview_page.dart';
@@ -30,6 +31,22 @@ class _HomePageState extends State<HomePage> {
   Timer? _clockTimer;
   String _clock = '';
   final GlobalKey _tripSectionKey = GlobalKey();
+  final GlobalKey _craftBtnKey = GlobalKey();
+
+  void _openCraftShowcase() {
+    Offset origin = const Offset(320, 88);
+    final box = _craftBtnKey.currentContext?.findRenderObject();
+    if (box is RenderBox) {
+      origin = box.localToGlobal(Offset(box.size.width / 2, box.size.height / 2));
+    }
+    CraftSfx.play(CraftSoundCue.morph);
+    Navigator.of(context).push(
+      CircularRevealRoute<void>(
+        centerOffset: origin,
+        page: const CraftShowcasePage(),
+      ),
+    );
+  }
 
   @override
   void initState() {
@@ -114,7 +131,8 @@ class _HomePageState extends State<HomePage> {
               right: 0,
               top: 0,
               child: Center(
-                child: GestureDetector(
+                child: JellyTap(
+                  sound: CraftSoundCue.pop,
                   onTap: () => _createNewTrip(context),
                   child: Container(
                     width: 56,
@@ -292,6 +310,30 @@ class _HomePageState extends State<HomePage> {
                     ),
                   ),
                   GestureDetector(
+                    key: _craftBtnKey,
+                    onTap: _openCraftShowcase,
+                    child: Container(
+                      margin: const EdgeInsets.only(right: 6),
+                      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
+                      decoration: BoxDecoration(
+                        color: Colors.white.withValues(alpha: 0.18),
+                        borderRadius: BorderRadius.circular(999),
+                        border: Border.all(color: Colors.white.withValues(alpha: 0.24)),
+                      ),
+                      child: const Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(Icons.auto_awesome_rounded, size: 13, color: Colors.white),
+                          SizedBox(width: 3),
+                          Text(
+                            '灵感库',
+                            style: TextStyle(fontSize: 11.5, color: Colors.white, fontWeight: FontWeight.w700),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  GestureDetector(
                     onTap: () => _editHomeLocation(context),
                     child: Container(
                       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
@@ -321,23 +363,32 @@ class _HomePageState extends State<HomePage> {
                 ],
               ),
               const SizedBox(height: 18),
-              // AI 智能规划 / 攻略导入主搜索条
-              Material(
-                color: Colors.white,
-                borderRadius: BorderRadius.circular(18),
-                elevation: 0,
-                child: InkWell(
+              // AI 智能规划 / 攻略导入主搜索条（05 克制流光边框）
+              BorderBeamCard(
+                borderRadius: 18,
+                strokeWidth: 1.8,
+                primaryColor: Colors.white,
+                secondaryColor: const Color(0xFF9BE7FF),
+                duration: const Duration(milliseconds: 4200),
+                child: Material(
+                  color: Colors.white,
                   borderRadius: BorderRadius.circular(18),
-                  onTap: () => Navigator.push(
-                    context,
-                    MaterialPageRoute(builder: (_) => const AiPlanPage()),
-                  ),
-                  child: Container(
-                    padding: const EdgeInsets.fromLTRB(14, 10, 8, 10),
-                    decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(18),
-                      boxShadow: [
-                        BoxShadow(
+                  elevation: 0,
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(18),
+                    onTap: () {
+                      CraftSfx.play(CraftSoundCue.tap);
+                      Navigator.push(
+                        context,
+                        MaterialPageRoute(builder: (_) => const AiPlanPage()),
+                      );
+                    },
+                    child: Container(
+                      padding: const EdgeInsets.fromLTRB(14, 10, 8, 10),
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(18),
+                        boxShadow: [
+                          BoxShadow(
                           color: const Color(0xFF2E2278).withValues(alpha: 0.18),
                           blurRadius: 16,
                           offset: const Offset(0, 6),
@@ -389,6 +440,7 @@ class _HomePageState extends State<HomePage> {
                     ),
                   ),
                 ),
+              ),
               ),
             ],
           ),

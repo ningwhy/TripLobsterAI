@@ -6,6 +6,11 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.location.Location
 import android.location.LocationManager
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioTrack
+import android.os.Handler
+import android.os.Looper
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import io.flutter.embedding.android.FlutterActivity
@@ -14,11 +19,29 @@ import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
     private val channelName = "com.example.trip/location"
+    private val sfxChannelName = "com.example.trip/sfx"
     private val reqCodeLocation = 4102
     private var pendingPermissionResult: MethodChannel.Result? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, sfxChannelName)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "playWav" -> {
+                        val bytes = call.argument<ByteArray>("wavBytes")
+                        val volume = (call.argument<Double>("volume") ?: 0.55).toFloat()
+                        if (bytes != null && bytes.size > 44) {
+                            playPcmWav(bytes, volume)
+                            result.success(true)
+                        } else {
+                            result.success(false)
+                        }
+                    }
+                    else -> result.notImplemented()
+                }
+            }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, channelName)
             .setMethodCallHandler { call, result ->
                 when (call.method) {
@@ -80,6 +103,43 @@ class MainActivity : FlutterActivity() {
                 "accuracy" to it.accuracy.toDouble(),
                 "timestampMs" to it.time
             )
+        }
+    }
+
+    private fun playPcmWav(wavBytes: ByteArray, volume: Float) {
+        val pcmLength = wavBytes.size - 44
+        if (pcmLength <= 0) return
+        val sampleRate = 44100
+        try {
+            val attrs = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                .build()
+            val format = AudioFormat.Builder()
+                .setSampleRate(sampleRate)
+                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                .build()
+            val track = AudioTrack.Builder()
+                .setAudioAttributes(attrs)
+                .setAudioFormat(format)
+                .setBufferSizeInBytes(pcmLength)
+                .setTransferMode(AudioTrack.MODE_STATIC)
+                .build()
+            track.write(wavBytes, 44, pcmLength)
+            val clamped = volume.coerceIn(0f, 1f)
+            track.setVolume(clamped)
+            track.play()
+            val durationMs = ((pcmLength / 2.0) / sampleRate * 1000.0).toLong() + 180L
+            mainHandler.postDelayed({
+                try {
+                    track.stop()
+                    track.release()
+                } catch (_: Exception) {
+                }
+            }, durationMs)
+        } catch (_: Exception) {
+            // Non-fatal: audio hardware unavailable
         }
     }
 

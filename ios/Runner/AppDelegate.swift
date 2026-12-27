@@ -1,6 +1,67 @@
+import AVFoundation
 import CoreLocation
 import Flutter
 import UIKit
+
+final class TripSfxBridge: NSObject {
+  private var sessionConfigured = false
+  private var players: [AVAudioPlayer] = []
+  private var nextIndex = 0
+  private let poolSize = 4
+
+  func register(with messenger: FlutterBinaryMessenger) {
+    let channel = FlutterMethodChannel(name: "com.example.trip/sfx", binaryMessenger: messenger)
+    channel.setMethodCallHandler { [weak self] call, result in
+      guard let self = self else {
+        result(false)
+        return
+      }
+      switch call.method {
+      case "playWav":
+        guard let args = call.arguments as? [String: Any],
+              let typed = args["wavBytes"] as? FlutterStandardTypedData else {
+          result(false)
+          return
+        }
+        let volume = Float((args["volume"] as? Double) ?? 0.55)
+        self.play(data: typed.data, volume: volume)
+        result(true)
+      default:
+        result(FlutterMethodNotImplemented)
+      }
+    }
+  }
+
+  private func configureSessionIfNeeded() {
+    guard !sessionConfigured else { return }
+    sessionConfigured = true
+    do {
+      let session = AVAudioSession.sharedInstance()
+      try session.setCategory(.ambient, options: [.mixWithOthers])
+      try session.setActive(true)
+    } catch {
+      // Non-fatal: silent mode or simulator audio quirk
+    }
+  }
+
+  private func play(data: Data, volume: Float) {
+    configureSessionIfNeeded()
+    do {
+      let player = try AVAudioPlayer(data: data)
+      player.volume = max(0.0, min(1.0, volume))
+      player.prepareToPlay()
+      player.play()
+      if players.count < poolSize {
+        players.append(player)
+      } else {
+        players[nextIndex] = player
+        nextIndex = (nextIndex + 1) % poolSize
+      }
+    } catch {
+      // Ignore malformed audio buffer silently
+    }
+  }
+}
 
 final class TripLocationBridge: NSObject, CLLocationManagerDelegate {
   private let manager = CLLocationManager()
@@ -123,6 +184,7 @@ final class TripLocationBridge: NSObject, CLLocationManagerDelegate {
 @main
 @objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
   private let locationBridge = TripLocationBridge()
+  private let sfxBridge = TripSfxBridge()
 
   override func application(
     _ application: UIApplication,
@@ -135,6 +197,9 @@ final class TripLocationBridge: NSObject, CLLocationManagerDelegate {
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
     if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "TripLocationBridge") {
       locationBridge.register(with: registrar.messenger())
+    }
+    if let sfxRegistrar = engineBridge.pluginRegistry.registrar(forPlugin: "TripSfxBridge") {
+      sfxBridge.register(with: sfxRegistrar.messenger())
     }
   }
 }

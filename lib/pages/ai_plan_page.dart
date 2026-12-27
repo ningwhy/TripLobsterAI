@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
@@ -7,6 +9,7 @@ import '../providers/trip_provider.dart';
 import '../services/api_client.dart';
 import '../theme/app_colors.dart';
 import '../theme/octopus_theme.dart';
+import '../design_craft/design_craft.dart';
 import 'location_search_page.dart';
 import 'trip_preview_page.dart';
 
@@ -61,6 +64,8 @@ class _AiPlanPageState extends State<AiPlanPage> {
   final Set<int> _restoredSuggestionIndices = {};
 
   bool _generating = false;
+  int _pipelineStageIndex = 0;
+  Timer? _pipelineTimer;
   Map<String, dynamic>? _result;
   String? _error;
   TripMode _tripMode = TripMode.pureTransit;
@@ -88,12 +93,155 @@ class _AiPlanPageState extends State<AiPlanPage> {
 
   @override
   void dispose() {
+    _pipelineTimer?.cancel();
     _cityController.dispose();
     _originController.dispose();
     _addStopController.dispose();
     _mustController.dispose();
     _descController.dispose();
     super.dispose();
+  }
+
+  void _startPipelineProgress() {
+    _pipelineTimer?.cancel();
+    _pipelineTimer = Timer.periodic(const Duration(milliseconds: 1400), (_) {
+      if (!mounted) return;
+      if (_pipelineStageIndex < 4) {
+        setState(() => _pipelineStageIndex++);
+      }
+    });
+  }
+
+  void _stopPipelineProgress() {
+    _pipelineTimer?.cancel();
+    _pipelineTimer = null;
+  }
+
+  Widget _buildGeneratingPipelineView() {
+    const stages = [
+      (title: '四类停留点语义召回', desc: '大模型筛选吃 · 住 · 玩 · 购，高德 POI 去幻觉落盘'),
+      (title: '空间聚类与枢纽引力排序', desc: '全天乐园隔离 · 过夜锚点锁定 · 2-opt 最短路径'),
+      (title: '第五类交通枢纽对称注入', desc: '按出行方式自动补充机场 / 高铁站 / 取车点与家起点'),
+      (title: '游玩宽松度弹性排程', desc: '按节奏伸缩停留时长，超载非必去点柔和退入备选'),
+      (title: '高德实时路网零缝隙校准', desc: '逐段请求地铁/驾车/步行耗时与票价，闭合全天时间链'),
+    ];
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(20),
+        child: BorderBeamCard(
+          borderRadius: 22,
+          strokeWidth: 1.8,
+          backgroundColor: CraftPalette.surface,
+          child: Container(
+            padding: const EdgeInsets.all(18),
+            decoration: BoxDecoration(
+              color: CraftPalette.surface,
+              borderRadius: BorderRadius.circular(22),
+              border: Border.all(color: CraftPalette.hairline),
+              boxShadow: CraftShadows.ambient(),
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Row(
+                  children: [
+                    Container(
+                      width: 44,
+                      height: 44,
+                      decoration: BoxDecoration(
+                        color: OctopusColors.primarySoft,
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                      child: const Center(
+                        child: SizedBox(
+                          width: 20,
+                          height: 20,
+                          child: CircularProgressIndicator(strokeWidth: 2.5, color: OctopusColors.primary),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            _isCorridorMode ? '正在构建多城走廊行程' : '正在编排五段式点线行程',
+                            style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: OctopusColors.ink),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            '第 ${_pipelineStageIndex + 1} / 5 阶段 · 真实数据实时计算',
+                            style: CraftTypography.tabular(fontSize: 11.5, fontWeight: FontWeight.w500, color: OctopusColors.sub),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 14),
+                SpatialAccordion(
+                  initiallyExpanded: true,
+                  backgroundColor: CraftPalette.canvas,
+                  header: const Text(
+                    '实时流水线进度',
+                    style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: OctopusColors.ink),
+                  ),
+                  body: Column(
+                    children: [
+                      for (var i = 0; i < stages.length; i++)
+                        Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 5),
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Padding(
+                                padding: const EdgeInsets.only(top: 1),
+                                child: Icon(
+                                  i < _pipelineStageIndex
+                                      ? Icons.check_circle_rounded
+                                      : (i == _pipelineStageIndex
+                                          ? Icons.timelapse_rounded
+                                          : Icons.radio_button_unchecked_rounded),
+                                  size: 16,
+                                  color: i < _pipelineStageIndex
+                                      ? CraftPalette.ok
+                                      : (i == _pipelineStageIndex ? OctopusColors.primary : CraftPalette.inkDim),
+                                ),
+                              ),
+                              const SizedBox(width: 9),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      stages[i].title,
+                                      style: TextStyle(
+                                        fontSize: 12.5,
+                                        fontWeight: i <= _pipelineStageIndex ? FontWeight.w700 : FontWeight.w500,
+                                        color: i <= _pipelineStageIndex ? OctopusColors.ink : OctopusColors.sub,
+                                      ),
+                                    ),
+                                    if (i == _pipelineStageIndex)
+                                      Text(
+                                        stages[i].desc,
+                                        style: const TextStyle(fontSize: 10.5, color: OctopusColors.sub, height: 1.3),
+                                      ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
   }
 
   void _addCorridorCitiesFromInput(String raw) {
@@ -300,10 +448,12 @@ class _AiPlanPageState extends State<AiPlanPage> {
       }
       setState(() {
         _generating = true;
+        _pipelineStageIndex = 0;
         _error = null;
         _result = null;
         _restoredSuggestionIndices.clear();
       });
+      _startPipelineProgress();
       try {
         final originText = _originController.text.trim();
         final fromCity = originText.isNotEmpty ? originText : provider.homeLocation?.city;
@@ -331,11 +481,13 @@ class _AiPlanPageState extends State<AiPlanPage> {
           mustVisit: mustList,
         );
         setState(() => _result = result);
+        CraftSfx.play(CraftSoundCue.success);
       } on ApiException catch (e) {
         setState(() => _error = e.message);
       } catch (_) {
         setState(() => _error = '生成失败，请稍后再试');
       } finally {
+        _stopPipelineProgress();
         setState(() => _generating = false);
       }
       return;
@@ -355,10 +507,12 @@ class _AiPlanPageState extends State<AiPlanPage> {
 
     setState(() {
       _generating = true;
+      _pipelineStageIndex = 0;
       _error = null;
       _result = null;
       _restoredSuggestionIndices.clear();
     });
+    _startPipelineProgress();
     try {
       final citiesPayload = _corridorCities
           .map((c) => <String, dynamic>{
@@ -386,11 +540,13 @@ class _AiPlanPageState extends State<AiPlanPage> {
         mustVisit: mustList,
       );
       setState(() => _result = result);
+      CraftSfx.play(CraftSoundCue.success);
     } on ApiException catch (e) {
       setState(() => _error = e.message);
     } catch (_) {
       setState(() => _error = '多城走廊生成失败，请稍后再试');
     } finally {
+      _stopPipelineProgress();
       setState(() => _generating = false);
     }
   }
@@ -642,41 +798,7 @@ class _AiPlanPageState extends State<AiPlanPage> {
         ],
       ),
       body: _generating
-          ? Center(
-              child: Padding(
-                padding: const EdgeInsets.all(32),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Container(
-                      width: 68,
-                      height: 68,
-                      decoration: BoxDecoration(
-                        color: OctopusColors.primarySoft,
-                        borderRadius: BorderRadius.circular(22),
-                      ),
-                      child: const Center(
-                        child: SizedBox(
-                          width: 28,
-                          height: 28,
-                          child: CircularProgressIndicator(strokeWidth: 3, color: OctopusColors.primary),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 18),
-                    Text(
-                      _isCorridorMode ? '正在串联多城走廊、排布住宿与返程…' : '正在搜索真实景点、航班/车次与酒店…',
-                      style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: OctopusColors.ink),
-                    ),
-                    const SizedBox(height: 6),
-                    const Text(
-                      '地点、路网、天气与节假日营业规则均来自实时真实数据',
-                      style: TextStyle(fontSize: 12, color: OctopusColors.sub),
-                    ),
-                  ],
-                ),
-              ),
-            )
+          ? _buildGeneratingPipelineView()
           : _result != null
               ? _buildResultView(_result!)
               : _buildFormView(),
