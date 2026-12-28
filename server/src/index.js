@@ -14,6 +14,7 @@ import { registerGeoRoutes } from './geo.js';
 import { registerBookingRoutes } from './booking.js';
 import { registerGuideRoutes } from './guide.js';
 import { registerGroupRoutes } from './group.js';
+import { registerScheduleRoutes } from './schedules.js';
 
 loadEnv();
 
@@ -54,6 +55,7 @@ registerGeoRoutes(app);
 registerBookingRoutes(app);
 registerGuideRoutes(app);
 registerGroupRoutes(app, db);
+registerScheduleRoutes(app, db);
 
 // 统一错误处理
 app.use((err, req, res, next) => {

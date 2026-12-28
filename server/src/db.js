@@ -76,6 +76,24 @@ export function openDb(file) {
       PRIMARY KEY (owner_user_id, trip_id, photo_id)
     );
     CREATE INDEX IF NOT EXISTS idx_trip_photos_sync ON trip_photos(owner_user_id, trip_id, updated_at);
+
+    CREATE TABLE IF NOT EXISTS transport_schedules (
+      id TEXT PRIMARY KEY,
+      vehicle TEXT NOT NULL,
+      from_city TEXT NOT NULL,
+      to_city TEXT NOT NULL,
+      schedule_no TEXT NOT NULL,
+      carrier TEXT NOT NULL DEFAULT '',
+      dep_hub TEXT NOT NULL DEFAULT '',
+      arr_hub TEXT NOT NULL DEFAULT '',
+      dep_time TEXT NOT NULL,
+      arr_time TEXT NOT NULL,
+      duration_minutes INTEGER NOT NULL,
+      days_of_week TEXT NOT NULL DEFAULT '1234567',
+      source TEXT NOT NULL DEFAULT 'seed',
+      updated_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_schedules_route ON transport_schedules(vehicle, from_city, to_city, dep_time);
   `);
   return db;
 }

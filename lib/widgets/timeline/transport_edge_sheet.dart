@@ -1,0 +1,782 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+
+import '../../design_craft/craft_sfx.dart';
+import '../../design_craft/craft_tokens.dart';
+import '../../models/schedule_option.dart';
+import '../../models/trip_models.dart';
+import '../../services/api_client.dart';
+import '../../theme/octopus_theme.dart';
+import '../../theme/preview_theme.dart';
+import '../../utils/itinerary_checker.dart';
+
+/// 交通线编辑结果
+class TransportEdgeEditResult {
+  final Transport transport;
+  final String? departureTime;
+  final String? arrivalTime;
+  final bool isLocked;
+  final bool savedToCatalog;
+
+  const TransportEdgeEditResult({
+    required this.transport,
+    this.departureTime,
+    this.arrivalTime,
+    this.isLocked = false,
+    this.savedToCatalog = false,
+  });
+}
+
+typedef ScheduleFetcher = Future<List<ScheduleOption>> Function({
+  required String fromCity,
+  required String toCity,
+  required String vehicle,
+  String? depHub,
+  String? arrHub,
+  String? query,
+});
+
+typedef ScheduleSaver = Future<ScheduleOption> Function({
+  required String vehicle,
+  required String fromCity,
+  required String toCity,
+  required String scheduleNo,
+  required String depTime,
+  required String arrTime,
+  String? carrier,
+  String? depHub,
+  String? arrHub,
+});
+
+/// 交通线编辑弹窗：支持直接选择并维护航班号 / 高铁车次与预计起降时间
+class TransportEdgeSheet extends StatefulWidget {
+  final Location targetLocation;
+  final Location? previousLocation;
+  final String? fallbackFromCity;
+  final ScheduleFetcher? fetcher;
+  final ScheduleSaver? saver;
+
+  const TransportEdgeSheet({
+    super.key,
+    required this.targetLocation,
+    this.previousLocation,
+    this.fallbackFromCity,
+    this.fetcher,
+    this.saver,
+  });
+
+  @override
+  State<TransportEdgeSheet> createState() => _TransportEdgeSheetState();
+}
+
+class _TransportEdgeSheetState extends State<TransportEdgeSheet> {
+  static const List<TransportType> _intercityTypes = [
+    TransportType.flight,
+    TransportType.highSpeedTrain,
+    TransportType.train,
+    TransportType.bus,
+    TransportType.ship,
+  ];
+  static const List<TransportType> _intraTypes = [
+    TransportType.taxi,
+    TransportType.subway,
+    TransportType.transit,
+    TransportType.selfDrive,
+    TransportType.walk,
+  ];
+
+  late TransportScope _scope;
+  late TransportType _type;
+  late final TextEditingController _searchCtrl;
+  late final TextEditingController _noCtrl;
+  late final TextEditingController _carrierCtrl;
+  late final TextEditingController _depCtrl;
+  late final TextEditingController _arrCtrl;
+  late final TextEditingController _durCtrl;
+
+  List<ScheduleOption> _options = const [];
+  String? _selectedScheduleId;
+  bool _loadingSchedules = false;
+  bool _loadFailed = false;
+  bool _showManualForm = false;
+  bool _saveToCatalog = true;
+  bool _saving = false;
+  String? _formError;
+  Timer? _searchDebounce;
+
+  String get _fromCity {
+    final prevCity = _cleanCity(widget.previousLocation?.city);
+    if (prevCity.isNotEmpty) return prevCity;
+    final fb = _cleanCity(widget.fallbackFromCity);
+    if (fb.isNotEmpty) return fb;
+    return '';
+  }
+
+  String get _toCity => _cleanCity(widget.targetLocation.city);
+  String get _depHub => widget.previousLocation?.name ?? '';
+  String get _arrHub => widget.targetLocation.name;
+
+  static String _cleanCity(String? raw) {
+    return (raw ?? '').replaceAll(RegExp(r'(市|特别行政区|地区|自治州)$'), '').trim();
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    final existing = widget.targetLocation.transport;
+    _scope = existing?.scope ??
+        (widget.targetLocation.type == LocationType.transport
+            ? TransportScope.intercity
+            : TransportScope.intraCity);
+    _type = existing?.type ??
+        (_scope == TransportScope.intercity ? TransportType.flight : TransportType.taxi);
+    if (_scope == TransportScope.intercity && !_intercityTypes.contains(_type)) {
+      _type = _intercityTypes.first;
+    } else if (_scope == TransportScope.intraCity && !_intraTypes.contains(_type)) {
+      _type = _intraTypes.first;
+    }
+
+    _searchCtrl = TextEditingController();
+    _noCtrl = TextEditingController(text: existing?.flightNumber ?? '');
+    _carrierCtrl = TextEditingController();
+    _depCtrl = TextEditingController(text: existing?.departureTime ?? '');
+    _arrCtrl = TextEditingController(text: existing?.arrivalTime ?? '');
+    _durCtrl = TextEditingController(
+      text: (existing?.durationMinutes ?? widget.targetLocation.transportMinutes ?? 30).toString(),
+    );
+
+    if (_scope == TransportScope.intercity) {
+      _loadSchedules();
+    }
+  }
+
+  @override
+  void dispose() {
+    _searchDebounce?.cancel();
+    _searchCtrl.dispose();
+    _noCtrl.dispose();
+    _carrierCtrl.dispose();
+    _depCtrl.dispose();
+    _arrCtrl.dispose();
+    _durCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _loadSchedules() async {
+    if (_scope != TransportScope.intercity) return;
+    if (_fromCity.isEmpty && _toCity.isEmpty) {
+      setState(() {
+        _options = const [];
+        _loadingSchedules = false;
+        _showManualForm = true;
+      });
+      return;
+    }
+    setState(() {
+      _loadingSchedules = true;
+      _loadFailed = false;
+    });
+    final fetcher = widget.fetcher ?? ApiClient.fetchSchedules;
+    try {
+      final list = await fetcher(
+        fromCity: _fromCity,
+        toCity: _toCity,
+        vehicle: _type.name,
+        depHub: _depHub,
+        arrHub: _arrHub,
+        query: _searchCtrl.text.trim(),
+      );
+      if (!mounted) return;
+      final existingNo = _noCtrl.text.trim().toUpperCase();
+      String? matchedId;
+      if (existingNo.isNotEmpty) {
+        for (final item in list) {
+          if (item.scheduleNo.toUpperCase() == existingNo) {
+            matchedId = item.id;
+            break;
+          }
+        }
+      }
+      setState(() {
+        _options = list;
+        _loadingSchedules = false;
+        _selectedScheduleId = matchedId;
+        if (list.isEmpty && _searchCtrl.text.trim().isEmpty) {
+          _showManualForm = true;
+        }
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _options = const [];
+        _loadingSchedules = false;
+        _loadFailed = true;
+        _showManualForm = true;
+      });
+    }
+  }
+
+  void _onSearchChanged(String _) {
+    _searchDebounce?.cancel();
+    _searchDebounce = Timer(const Duration(milliseconds: 220), _loadSchedules);
+  }
+
+  void _selectSchedule(ScheduleOption opt) {
+    CraftSfx.play(CraftSoundCue.toggle);
+    setState(() {
+      _selectedScheduleId = opt.id;
+      _noCtrl.text = opt.scheduleNo;
+      _carrierCtrl.text = opt.carrier;
+      _depCtrl.text = opt.depTime;
+      _arrCtrl.text = opt.arrTime;
+      _formError = null;
+    });
+  }
+
+  Future<void> _submit() async {
+    final existing = widget.targetLocation.transport;
+    final isInter = _scope == TransportScope.intercity;
+    final no = _noCtrl.text.trim().toUpperCase();
+    final dep = _depCtrl.text.trim();
+    final arr = _arrCtrl.text.trim();
+    final durInput = int.tryParse(_durCtrl.text.trim());
+
+    int? computedDur = durInput;
+    if (isInter) {
+      final dm = parseClockMinutes(dep);
+      final am = parseClockMinutes(arr);
+      if (dep.isNotEmpty && dm == null) {
+        setState(() => _formError = '出发时刻格式须为 HH:mm');
+        return;
+      }
+      if (arr.isNotEmpty && am == null) {
+        setState(() => _formError = '到达时刻格式须为 HH:mm');
+        return;
+      }
+      if (dm != null && am != null) {
+        final diff = am >= dm ? am - dm : (am + 1440) - dm;
+        if (diff > 0) computedDur = diff;
+      }
+    }
+
+    var savedToCatalog = false;
+    final shouldPersistCatalog = isInter &&
+        _showManualForm &&
+        _saveToCatalog &&
+        no.isNotEmpty &&
+        dep.isNotEmpty &&
+        arr.isNotEmpty &&
+        _fromCity.isNotEmpty &&
+        _toCity.isNotEmpty;
+
+    if (shouldPersistCatalog) {
+      setState(() {
+        _saving = true;
+        _formError = null;
+      });
+      final saver = widget.saver ?? ApiClient.upsertSchedule;
+      try {
+        await saver(
+          vehicle: _type.name,
+          fromCity: _fromCity,
+          toCity: _toCity,
+          scheduleNo: no,
+          depTime: dep,
+          arrTime: arr,
+          carrier: _carrierCtrl.text.trim(),
+          depHub: _depHub,
+          arrHub: _arrHub,
+        );
+        savedToCatalog = true;
+      } catch (_) {
+        // 即使维护库暂时失败，仍允许保存本次行程编辑
+      } finally {
+        if (mounted) setState(() => _saving = false);
+      }
+    }
+
+    final isLocked = isInter && (no.isNotEmpty || (dep.isNotEmpty && arr.isNotEmpty));
+    final updated = Transport(
+      id: existing?.id,
+      type: _type,
+      scope: _scope,
+      flightNumber: no.isNotEmpty ? no : null,
+      departureTime: dep.isNotEmpty ? dep : existing?.departureTime,
+      arrivalTime: arr.isNotEmpty ? arr : existing?.arrivalTime,
+      durationMinutes: computedDur ?? existing?.durationMinutes,
+      distance: existing?.distance,
+      price: existing?.price,
+      isFixed: isLocked ? true : null,
+      estimated: isLocked ? false : existing?.estimated,
+      routeSummary: null,
+      walkingMeters: null,
+      transitCost: null,
+      taxiCost: null,
+      actualDepartureTime: existing?.actualDepartureTime,
+      actualDurationMinutes: existing?.actualDurationMinutes,
+      actualArrivalTime: existing?.actualArrivalTime,
+      actualTimeSource: existing?.actualTimeSource,
+      photoIds: existing?.photoIds ?? const [],
+    );
+
+    CraftSfx.play(CraftSoundCue.success);
+    if (!mounted) return;
+    Navigator.pop(
+      context,
+      TransportEdgeEditResult(
+        transport: updated,
+        departureTime: dep.isNotEmpty ? dep : null,
+        arrivalTime: arr.isNotEmpty ? arr : null,
+        isLocked: isLocked,
+        savedToCatalog: savedToCatalog,
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final isInter = _scope == TransportScope.intercity;
+    final types = isInter ? _intercityTypes : _intraTypes;
+    final routeTitle = (_fromCity.isNotEmpty && _toCity.isNotEmpty && _fromCity != _toCity)
+        ? '$_fromCity → $_toCity'
+        : widget.targetLocation.name;
+
+    return SafeArea(
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(18, 12, 18, MediaQuery.of(context).viewInsets.bottom + 16),
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Center(
+                child: Container(
+                  width: 36,
+                  height: 4,
+                  margin: const EdgeInsets.only(bottom: 12),
+                  decoration: BoxDecoration(
+                    color: CraftPalette.hairline,
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                ),
+              ),
+              Text(
+                routeTitle,
+                style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w800, color: CraftPalette.ink),
+              ),
+              const SizedBox(height: 2),
+              Text(
+                '到达 ${widget.targetLocation.name}',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 13, color: CraftPalette.inkSub),
+              ),
+              const SizedBox(height: 12),
+
+              // 跨城 / 同城 切换
+              Row(
+                children: [
+                  _scopeChip('跨城大交通', isInter, () {
+                    setState(() {
+                      _scope = TransportScope.intercity;
+                      if (!_intercityTypes.contains(_type)) _type = TransportType.flight;
+                    });
+                    _loadSchedules();
+                  }),
+                  const SizedBox(width: 8),
+                  _scopeChip('同城转场', !isInter, () {
+                    setState(() {
+                      _scope = TransportScope.intraCity;
+                      if (!_intraTypes.contains(_type)) _type = TransportType.taxi;
+                    });
+                  }),
+                ],
+              ),
+              const SizedBox(height: 10),
+
+              // 交通工具单行横滚
+              SizedBox(
+                height: 40,
+                child: ListView.separated(
+                  scrollDirection: Axis.horizontal,
+                  itemCount: types.length,
+                  separatorBuilder: (_, __) => const SizedBox(width: 8),
+                  itemBuilder: (_, idx) {
+                    final tp = types[idx];
+                    final selected = _type == tp;
+                    final label = Transport(type: tp, scope: _scope).displayName;
+                    return ChoiceChip(
+                      label: Text(
+                        label,
+                        style: TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                          color: selected ? OctopusColors.primaryInk : CraftPalette.ink,
+                        ),
+                      ),
+                      selected: selected,
+                      selectedColor: OctopusColors.primarySoft,
+                      backgroundColor: Colors.white,
+                      side: BorderSide(
+                        color: selected ? OctopusColors.primary : CraftPalette.hairline,
+                      ),
+                      onSelected: (_) {
+                        setState(() => _type = tp);
+                        if (isInter) _loadSchedules();
+                      },
+                    );
+                  },
+                ),
+              ),
+              const SizedBox(height: 12),
+
+              if (isInter) ...[
+                _buildSchedulePickerArea(),
+                const SizedBox(height: 10),
+                _buildManualToggleAndForm(),
+              ] else ...[
+                TextField(
+                  controller: _durCtrl,
+                  keyboardType: TextInputType.number,
+                  style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+                  decoration: InputDecoration(
+                    labelText: '预计耗时（分钟）',
+                    filled: true,
+                    fillColor: Colors.white,
+                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(14)),
+                  ),
+                ),
+              ],
+
+              if (_formError != null) ...[
+                const SizedBox(height: 8),
+                Text(
+                  _formError!,
+                  style: const TextStyle(fontSize: 13, color: CraftPalette.danger, fontWeight: FontWeight.w600),
+                ),
+              ],
+              const SizedBox(height: 14),
+              SizedBox(
+                width: double.infinity,
+                child: ElevatedButton(
+                  onPressed: _saving ? null : _submit,
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: PreviewColors.teal,
+                    foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(vertical: 15),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(999)),
+                  ),
+                  child: Text(
+                    _saving
+                        ? '保存中…'
+                        : (isInter
+                            ? (_noCtrl.text.trim().isNotEmpty
+                                ? '选定 ${_noCtrl.text.trim().toUpperCase()} 并更新时刻'
+                                : '保存交通线并更新时刻')
+                            : '保存交通方式'),
+                    style: const TextStyle(fontSize: 15.5, fontWeight: FontWeight.w800),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _scopeChip(String label, bool selected, VoidCallback onTap) {
+    return ChoiceChip(
+      label: Text(
+        label,
+        style: TextStyle(
+          fontSize: 13.5,
+          fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+          color: selected ? OctopusColors.primaryInk : CraftPalette.ink,
+        ),
+      ),
+      selected: selected,
+      selectedColor: OctopusColors.primarySoft,
+      backgroundColor: Colors.white,
+      side: BorderSide(color: selected ? OctopusColors.primary : CraftPalette.hairline),
+      onSelected: (_) => onTap(),
+    );
+  }
+
+  Widget _buildSchedulePickerArea() {
+    final unitName = _type == TransportType.flight ? '航班' : '班次';
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        TextField(
+          controller: _searchCtrl,
+          onChanged: _onSearchChanged,
+          style: const TextStyle(fontSize: 14.5),
+          decoration: InputDecoration(
+            hintText: _type == TransportType.flight ? '搜航班号或航司，如 MU / CA' : '搜车次，如 G1 / G15',
+            hintStyle: const TextStyle(fontSize: 13.5, color: CraftPalette.inkDim),
+            prefixIcon: const Icon(Icons.search_rounded, size: 20, color: CraftPalette.inkSub),
+            suffixIcon: _searchCtrl.text.isNotEmpty
+                ? IconButton(
+                    icon: const Icon(Icons.close_rounded, size: 18),
+                    onPressed: () {
+                      _searchCtrl.clear();
+                      _loadSchedules();
+                    },
+                  )
+                : null,
+            filled: true,
+            fillColor: Colors.white,
+            contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+            border: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(14),
+              borderSide: const BorderSide(color: CraftPalette.hairline),
+            ),
+            enabledBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(14),
+              borderSide: const BorderSide(color: CraftPalette.hairline),
+            ),
+          ),
+        ),
+        const SizedBox(height: 10),
+        if (_loadingSchedules)
+          const SizedBox(
+            height: 140,
+            child: Center(child: CircularProgressIndicator(strokeWidth: 2.5)),
+          )
+        else if (_options.isEmpty)
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 18),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: CraftPalette.hairline),
+            ),
+            child: Text(
+              _loadFailed
+                  ? '暂未连上时刻库，请在下方手动录入$unitName'
+                  : '当前航线暂无预置$unitName，可在下方手动录入并保存',
+              textAlign: TextAlign.center,
+              style: const TextStyle(fontSize: 13.5, color: CraftPalette.inkSub),
+            ),
+          )
+        else
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxHeight: 236),
+            child: ListView.separated(
+              shrinkWrap: true,
+              itemCount: _options.length,
+              separatorBuilder: (_, __) => const SizedBox(height: 8),
+              itemBuilder: (_, idx) => _buildScheduleCard(_options[idx]),
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _buildScheduleCard(ScheduleOption opt) {
+    final selected = _selectedScheduleId == opt.id;
+    final metaParts = <String>[
+      if (opt.durationText.isNotEmpty) opt.durationText,
+      if (opt.carrier.isNotEmpty) opt.carrier,
+      if (opt.hubRouteText.isNotEmpty) opt.hubRouteText,
+    ];
+    return InkWell(
+      onTap: () => _selectSchedule(opt),
+      borderRadius: BorderRadius.circular(14),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+        decoration: BoxDecoration(
+          color: selected ? OctopusColors.primarySoft : Colors.white,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(
+            color: selected ? OctopusColors.primary : CraftPalette.hairline,
+            width: selected ? 1.6 : 1,
+          ),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Text(
+                  '${opt.depTime} → ${opt.arrTime}',
+                  style: CraftTypography.tabular(
+                    fontSize: 17,
+                    fontWeight: FontWeight.w800,
+                    color: CraftPalette.ink,
+                  ),
+                ),
+                const Spacer(),
+                Text(
+                  opt.scheduleNo,
+                  style: CraftTypography.tabular(
+                    fontSize: 15.5,
+                    fontWeight: FontWeight.w800,
+                    color: OctopusColors.primaryInk,
+                  ),
+                ),
+                if (selected) ...[
+                  const SizedBox(width: 5),
+                  const Icon(Icons.check_circle_rounded, size: 17, color: OctopusColors.primary),
+                ],
+              ],
+            ),
+            const SizedBox(height: 4),
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    metaParts.join(' · '),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: 13, color: CraftPalette.inkSub),
+                  ),
+                ),
+                if (opt.hubMatched)
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFEAF9F2),
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: const Text(
+                      '匹配机场',
+                      style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: Color(0xFF1B8F5E)),
+                    ),
+                  )
+                else if (opt.source == 'user')
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: OctopusColors.primarySoft,
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: const Text(
+                      '已维护',
+                      style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: OctopusColors.primaryInk),
+                    ),
+                  ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildManualToggleAndForm() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        InkWell(
+          onTap: () => setState(() => _showManualForm = !_showManualForm),
+          borderRadius: BorderRadius.circular(10),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 6),
+            child: Row(
+              children: [
+                Icon(
+                  _showManualForm ? Icons.expand_less_rounded : Icons.add_circle_outline_rounded,
+                  size: 18,
+                  color: OctopusColors.primaryInk,
+                ),
+                const SizedBox(width: 6),
+                const Text(
+                  '没找到？手动录入并维护到航班库',
+                  style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700, color: OctopusColors.primaryInk),
+                ),
+              ],
+            ),
+          ),
+        ),
+        if (_showManualForm) ...[
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Expanded(
+                flex: 3,
+                child: TextField(
+                  controller: _noCtrl,
+                  onChanged: (_) => setState(() => _selectedScheduleId = null),
+                  style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+                  decoration: InputDecoration(
+                    labelText: '航班号 / 车次',
+                    hintText: 'MU5104',
+                    filled: true,
+                    fillColor: Colors.white,
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                flex: 2,
+                child: TextField(
+                  controller: _carrierCtrl,
+                  style: const TextStyle(fontSize: 15),
+                  decoration: InputDecoration(
+                    labelText: '航司(选填)',
+                    hintText: '东航',
+                    filled: true,
+                    fillColor: Colors.white,
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: _depCtrl,
+                  style: CraftTypography.tabular(fontSize: 15.5, fontWeight: FontWeight.w600),
+                  decoration: InputDecoration(
+                    labelText: '出发 (HH:mm)',
+                    hintText: '09:00',
+                    filled: true,
+                    fillColor: Colors.white,
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: TextField(
+                  controller: _arrCtrl,
+                  style: CraftTypography.tabular(fontSize: 15.5, fontWeight: FontWeight.w600),
+                  decoration: InputDecoration(
+                    labelText: '到达 (HH:mm)',
+                    hintText: '11:25',
+                    filled: true,
+                    fillColor: Colors.white,
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          SwitchListTile.adaptive(
+            contentPadding: EdgeInsets.zero,
+            dense: true,
+            value: _saveToCatalog,
+            activeTrackColor: OctopusColors.primary,
+            title: const Text(
+              '同步保存到航班库，下次直接选',
+              style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600, color: CraftPalette.ink),
+            ),
+            onChanged: (v) => setState(() => _saveToCatalog = v),
+          ),
+        ],
+      ],
+    );
+  }
+}

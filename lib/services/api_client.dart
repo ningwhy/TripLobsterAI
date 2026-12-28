@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import '../config/app_config.dart';
+import '../models/schedule_option.dart';
 
 class ApiException implements Exception {
   final String message;
@@ -368,6 +369,65 @@ class ApiClient {
       retries: 0,
     );
     return Map<String, dynamic>.from(data);
+  }
+
+  // ---------- 航班 / 车次时刻库（查询与维护） ----------
+  static Future<List<ScheduleOption>> fetchSchedules({
+    required String fromCity,
+    required String toCity,
+    required String vehicle,
+    String? depHub,
+    String? arrHub,
+    String? query,
+  }) async {
+    final params = <String, String>{
+      'from': fromCity,
+      'to': toCity,
+      'vehicle': vehicle,
+      if (depHub != null && depHub.isNotEmpty) 'depHub': depHub,
+      if (arrHub != null && arrHub.isNotEmpty) 'arrHub': arrHub,
+      if (query != null && query.trim().isNotEmpty) 'q': query.trim(),
+    };
+    final qs = params.entries
+        .map((e) => '${Uri.encodeQueryComponent(e.key)}=${Uri.encodeQueryComponent(e.value)}')
+        .join('&');
+    final data = await _request('GET', '/api/schedules?$qs', retries: 0);
+    final raw = data['schedules'];
+    if (raw is! List) return const [];
+    return raw
+        .whereType<Map>()
+        .map((e) => ScheduleOption.fromJson(Map<String, dynamic>.from(e)))
+        .toList();
+  }
+
+  static Future<ScheduleOption> upsertSchedule({
+    required String vehicle,
+    required String fromCity,
+    required String toCity,
+    required String scheduleNo,
+    required String depTime,
+    required String arrTime,
+    String? carrier,
+    String? depHub,
+    String? arrHub,
+  }) async {
+    final data = await _request(
+      'POST',
+      '/api/schedules',
+      body: {
+        'vehicle': vehicle,
+        'fromCity': fromCity,
+        'toCity': toCity,
+        'scheduleNo': scheduleNo,
+        'depTime': depTime,
+        'arrTime': arrTime,
+        if (carrier != null && carrier.trim().isNotEmpty) 'carrier': carrier.trim(),
+        if (depHub != null && depHub.trim().isNotEmpty) 'depHub': depHub.trim(),
+        if (arrHub != null && arrHub.trim().isNotEmpty) 'arrHub': arrHub.trim(),
+      },
+      retries: 0,
+    );
+    return ScheduleOption.fromJson(Map<String, dynamic>.from(data['schedule'] as Map));
   }
 
   // ---------- 天气 ----------
