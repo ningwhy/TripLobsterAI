@@ -5,10 +5,11 @@ import '../../theme/preview_theme.dart';
 /// navy 顶栏：左返回 / 中「行程预览」/ 右依次 编辑·海报·保存（PRD Q5 推荐排布）
 class PreviewTopBar extends StatelessWidget implements PreferredSizeWidget {
   final VoidCallback onBack;
-  final VoidCallback onEdit;
-  final VoidCallback onPoster;
-  final VoidCallback onSave;
+  final VoidCallback? onEdit;
+  final VoidCallback? onPoster;
+  final VoidCallback? onSave;
   final VoidCallback? onRecalc;
+  final VoidCallback? onMore;
   final bool recalculating;
 
   /// 标题下方的副行（如「10/1 · 3天」）。
@@ -20,10 +21,11 @@ class PreviewTopBar extends StatelessWidget implements PreferredSizeWidget {
   const PreviewTopBar({
     super.key,
     required this.onBack,
-    required this.onEdit,
-    required this.onPoster,
-    required this.onSave,
+    this.onEdit,
+    this.onPoster,
+    this.onSave,
     this.onRecalc,
+    this.onMore,
     this.recalculating = false,
     this.subtitle,
     this.title = '行程预览',
@@ -74,33 +76,50 @@ class PreviewTopBar extends StatelessWidget implements PreferredSizeWidget {
               ),
             ),
           ),
-          if (onRecalc != null)
+          if (onMore != null)
             IconButton(
               icon: recalculating
                   ? const SizedBox(
-                      width: 15,
-                      height: 15,
+                      width: 16,
+                      height: 16,
                       child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
                     )
-                  : const Icon(Icons.auto_fix_high_rounded, size: 18, color: Colors.white),
-              tooltip: '重算交通与时刻链',
-              onPressed: recalculating ? null : onRecalc,
-            ),
-          IconButton(
-            icon: const Icon(Icons.edit_outlined, size: 18, color: Colors.white),
-            tooltip: '编辑行程',
-            onPressed: onEdit,
-          ),
-          IconButton(
-            icon: const Icon(Icons.ios_share, size: 18, color: Colors.white),
-            tooltip: '行程海报',
-            onPressed: onPoster,
-          ),
-          IconButton(
-            icon: const Icon(Icons.bookmark_border_rounded, size: 18, color: Colors.white),
-            tooltip: '保存行程',
-            onPressed: onSave,
-          ),
+                  : const Icon(Icons.more_horiz_rounded, size: 24, color: Colors.white),
+              tooltip: '更多操作',
+              onPressed: onMore,
+            )
+          else ...[
+            if (onRecalc != null)
+              IconButton(
+                icon: recalculating
+                    ? const SizedBox(
+                        width: 15,
+                        height: 15,
+                        child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                      )
+                    : const Icon(Icons.auto_fix_high_rounded, size: 18, color: Colors.white),
+                tooltip: '重算交通与时刻链',
+                onPressed: recalculating ? null : onRecalc,
+              ),
+            if (onEdit != null)
+              IconButton(
+                icon: const Icon(Icons.edit_outlined, size: 18, color: Colors.white),
+                tooltip: '编辑行程',
+                onPressed: onEdit,
+              ),
+            if (onPoster != null)
+              IconButton(
+                icon: const Icon(Icons.ios_share, size: 18, color: Colors.white),
+                tooltip: '行程海报',
+                onPressed: onPoster,
+              ),
+            if (onSave != null)
+              IconButton(
+                icon: const Icon(Icons.bookmark_border_rounded, size: 18, color: Colors.white),
+                tooltip: '保存行程',
+                onPressed: onSave,
+              ),
+          ],
           const SizedBox(width: 4),
         ],
       ),

@@ -534,18 +534,27 @@ class LocationCard extends StatelessWidget {
     );
   }
 
-  /// concise 模式单行核心副行（停留 · 营业），零重复、零废话
+  /// concise 模式单行核心副行（按站点类型使用准确动词，零重复、零废话）
   static String _conciseMetaText(Location loc) {
     final bits = <String>[];
     final stay = loc.stayMinutes;
-    if (stay != null && stay > 0 && !loc.isBoundaryMirror) {
-      bits.add('玩 ${_dur(stay)}');
+    final note = loc.stayNote?.trim() ?? '';
+    if (loc.type == LocationType.hotel && !loc.isBoundaryMirror) {
+      bits.add(note.isNotEmpty ? '住 · $note' : '住一晚');
+    } else if (stay != null && stay > 0 && !loc.isBoundaryMirror) {
+      final verb = switch (loc.type) {
+        LocationType.restaurant => '用餐',
+        LocationType.transport => '候乘',
+        LocationType.shopping => '逛',
+        _ => '玩',
+      };
+      bits.add('$verb ${_dur(stay)}');
+      if (note.isNotEmpty) bits.add(note);
+    } else if (note.isNotEmpty) {
+      bits.add(note);
     }
     if (loc.openTime != null && loc.closeTime != null) {
       bits.add('${loc.openTime}–${loc.closeTime}');
-    }
-    if (loc.stayNote != null && loc.stayNote!.trim().isNotEmpty) {
-      bits.add(loc.stayNote!.trim());
     }
     return bits.join(' · ');
   }

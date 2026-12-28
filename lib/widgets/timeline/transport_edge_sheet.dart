@@ -18,6 +18,8 @@ class TransportEdgeEditResult {
   final String? arrivalTime;
   final bool isLocked;
   final bool savedToCatalog;
+  final String? bookingStatus;
+  final String? voucherCode;
 
   const TransportEdgeEditResult({
     required this.transport,
@@ -25,6 +27,8 @@ class TransportEdgeEditResult {
     this.arrivalTime,
     this.isLocked = false,
     this.savedToCatalog = false,
+    this.bookingStatus,
+    this.voucherCode,
   });
 }
 
@@ -49,13 +53,18 @@ typedef ScheduleSaver = Future<ScheduleOption> Function({
   String? arrHub,
 });
 
-/// 交通线编辑弹窗：支持直接选择并维护航班号 / 高铁车次与预计起降时间
+/// 交通线编辑弹窗：支持直接选择并维护航班号 / 高铁车次、预计时刻，以及本段票务与沿途相册
 class TransportEdgeSheet extends StatefulWidget {
   final Location targetLocation;
   final Location? previousLocation;
   final String? fallbackFromCity;
   final ScheduleFetcher? fetcher;
   final ScheduleSaver? saver;
+  final String? initialBookingStatus;
+  final String? initialVoucherCode;
+  final int photoCount;
+  final VoidCallback? onOpenPhotos;
+  final VoidCallback? onOpenBookingUrl;
 
   const TransportEdgeSheet({
     super.key,
@@ -64,6 +73,11 @@ class TransportEdgeSheet extends StatefulWidget {
     this.fallbackFromCity,
     this.fetcher,
     this.saver,
+    this.initialBookingStatus,
+    this.initialVoucherCode,
+    this.photoCount = 0,
+    this.onOpenPhotos,
+    this.onOpenBookingUrl,
   });
 
   @override
@@ -94,6 +108,8 @@ class _TransportEdgeSheetState extends State<TransportEdgeSheet> {
   late final TextEditingController _depCtrl;
   late final TextEditingController _arrCtrl;
   late final TextEditingController _durCtrl;
+  late final TextEditingController _voucherCtrl;
+  String? _bookingStatus;
 
   List<ScheduleOption> _options = const [];
   String? _selectedScheduleId;
@@ -145,6 +161,8 @@ class _TransportEdgeSheetState extends State<TransportEdgeSheet> {
     _durCtrl = TextEditingController(
       text: (existing?.durationMinutes ?? widget.targetLocation.transportMinutes ?? 30).toString(),
     );
+    _voucherCtrl = TextEditingController(text: widget.initialVoucherCode ?? '');
+    _bookingStatus = widget.initialBookingStatus;
 
     if (_scope == TransportScope.intercity) {
       _loadSchedules();
@@ -160,6 +178,7 @@ class _TransportEdgeSheetState extends State<TransportEdgeSheet> {
     _depCtrl.dispose();
     _arrCtrl.dispose();
     _durCtrl.dispose();
+    _voucherCtrl.dispose();
     super.dispose();
   }
 
@@ -330,6 +349,8 @@ class _TransportEdgeSheetState extends State<TransportEdgeSheet> {
         arrivalTime: arr.isNotEmpty ? arr : null,
         isLocked: isLocked,
         savedToCatalog: savedToCatalog,
+        bookingStatus: _bookingStatus,
+        voucherCode: _voucherCtrl.text.trim().isEmpty ? null : _voucherCtrl.text.trim(),
       ),
     );
   }
@@ -435,6 +456,10 @@ class _TransportEdgeSheetState extends State<TransportEdgeSheet> {
                 _buildSchedulePickerArea(),
                 const SizedBox(height: 10),
                 _buildManualToggleAndForm(),
+                if (widget.onOpenBookingUrl != null || widget.onOpenPhotos != null) ...[
+                  const SizedBox(height: 8),
+                  _buildLineTicketAndPhotosRow(),
+                ],
               ] else ...[
                 TextField(
                   controller: _durCtrl,
@@ -777,6 +802,80 @@ class _TransportEdgeSheetState extends State<TransportEdgeSheet> {
           ),
         ],
       ],
+    );
+  }
+
+  Widget _buildLineTicketAndPhotosRow() {
+    final booked = _bookingStatus == 'booked';
+    return Container(
+      padding: const EdgeInsets.all(11),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: CraftPalette.hairline),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              _scopeChip('待购票', !booked, () => setState(() => _bookingStatus = 'pending')),
+              const SizedBox(width: 8),
+              _scopeChip('已出票', booked, () => setState(() => _bookingStatus = 'booked')),
+              const Spacer(),
+              if (widget.onOpenBookingUrl != null)
+                TextButton.icon(
+                  onPressed: widget.onOpenBookingUrl,
+                  icon: const Icon(Icons.open_in_new_rounded, size: 15),
+                  label: const Text('去购票', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700)),
+                  style: TextButton.styleFrom(
+                    foregroundColor: OctopusColors.primaryInk,
+                    padding: const EdgeInsets.symmetric(horizontal: 6),
+                    minimumSize: Size.zero,
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: _voucherCtrl,
+                  style: const TextStyle(fontSize: 13.5),
+                  decoration: InputDecoration(
+                    hintText: '订单号 / 座位号（选填）',
+                    isDense: true,
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 11, vertical: 9),
+                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                  ),
+                ),
+              ),
+              if (widget.onOpenPhotos != null) ...[
+                const SizedBox(width: 8),
+                OutlinedButton.icon(
+                  onPressed: () {
+                    Navigator.pop(context);
+                    widget.onOpenPhotos!();
+                  },
+                  icon: const Icon(Icons.photo_library_outlined, size: 15),
+                  label: Text(
+                    widget.photoCount > 0 ? '沿途 ${widget.photoCount}' : '沿途相册',
+                    style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
+                  ),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: CraftPalette.ink,
+                    side: const BorderSide(color: CraftPalette.hairline),
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ],
+      ),
     );
   }
 }

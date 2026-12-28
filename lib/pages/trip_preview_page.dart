@@ -28,6 +28,7 @@ import '../widgets/timeline/day_group_header.dart';
 import '../widgets/timeline/day_strip.dart';
 import '../widgets/timeline/issue_note.dart';
 import '../widgets/timeline/location_card.dart';
+import '../widgets/timeline/location_element_sheet.dart';
 import '../widgets/timeline/members_bar.dart';
 import '../widgets/timeline/overnight_hinge_bridge.dart';
 import '../widgets/timeline/price_refresh_bar.dart';
@@ -78,7 +79,7 @@ enum _PreviewMode { plan, go, memory }
 
 class _TripPreviewPageState extends State<TripPreviewPage> {
   int _activeDayIndex = 0;
-  _PreviewMode _mode = _PreviewMode.plan;
+  _PreviewMode? _manualModeOverride;
   bool _recalculating = false;
   bool _needsRecalc = false;
   String? _dissolvingLocationId;
@@ -99,6 +100,19 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
   /// 将来切 OTA 只改这一行为 `OtaLivePriceSource()`。
   final PriceSource _priceSource = const AmapReferencePriceSource();
 
+  /// 按行程起止日期自动推导当前状态（行前=规划、行中=出行、行后=回忆），支持在「⋯」菜单手动覆盖
+  _PreviewMode get _autoMode {
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final start = DateTime(widget.trip.startDate.year, widget.trip.startDate.month, widget.trip.startDate.day);
+    final end = DateTime(widget.trip.endDate.year, widget.trip.endDate.month, widget.trip.endDate.day);
+    if (today.isBefore(start)) return _PreviewMode.plan;
+    if (today.isAfter(end)) return _PreviewMode.memory;
+    return _PreviewMode.go;
+  }
+
+  _PreviewMode get _mode => _manualModeOverride ?? _autoMode;
+
   @override
   void initState() {
     super.initState();
@@ -108,11 +122,14 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
     _prices.addListener(_onPricesChanged);
     _weather.addListener(_onWeatherChanged);
     _anchor = DayAnchorTable(dayCount: _days.length);
-    // 天气并发预取（不阻塞首屏）
+    // 天气并发预取（不阻塞首屏）；若今天处于行程中，自动探测定位权限
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       _weather.prefetch(_days);
       _scheduleMeasure();
+      if (_mode == _PreviewMode.go) {
+        _bootstrapLiveGps();
+      }
     });
   }
 
@@ -299,18 +316,16 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
             PreviewTopBar(
               title: widget.trip.name,
               onBack: () => Navigator.of(context).maybePop(),
-              onRecalc: _recalcSchedule,
+              onMore: _showMoreMenu,
               recalculating: _recalculating,
-              onEdit: _openEdit,
-              onPoster: _showPosterSheet,
-              onSave: _saveTrip,
               subtitle: _tripSubtitle,
             ),
-            MembersBar(
-              trip: widget.trip,
-              onInvite: _onInvite,
-              onTap: _openMembers,
-            ),
+            if (widget.trip.members.isNotEmpty)
+              MembersBar(
+                trip: widget.trip,
+                onInvite: _onInvite,
+                onTap: _openMembers,
+              ),
             Container(
               color: PreviewColors.navy,
               padding: const EdgeInsets.fromLTRB(10, 2, 10, 10),
@@ -323,10 +338,8 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
                 scrollController: days.length > 7 ? _dayStripController : null,
               ),
             ),
-            _buildModeSwitcher(),
             if (_mode == _PreviewMode.go) _buildLiveModePanel(activeDay, activeTimeline),
             if (_mode == _PreviewMode.memory) _buildMemoryModePanel(activeTimeline),
-            _buildWorkspaceQuickStrip(),
             if (_needsRecalc) _buildRecalcPromptBanner(),
             if (hasNetworkPriceSource)
               PriceRefreshBar(
@@ -358,20 +371,6 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
         primaryColor: OctopusColors.primary,
         secondaryColor: OctopusColors.primaryDeep,
         items: [
-          GooeyActionItem(
-            icon: Icons.auto_awesome_rounded,
-            label: '灵感库',
-            color: CraftPalette.warn,
-            onTap: () => Navigator.of(context).push(
-              CircularRevealRoute<void>(
-                centerOffset: Offset(
-                  MediaQuery.of(context).size.width - 44,
-                  MediaQuery.of(context).size.height - 84,
-                ),
-                page: const CraftShowcasePage(),
-              ),
-            ),
-          ),
           GooeyActionItem(
             icon: Icons.map_rounded,
             label: '路线图',
@@ -1215,147 +1214,33 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
   }
 
   void _showLocationSheet(Location loc) {
-    showModalBottomSheet(
+    final provider = context.read<TripProvider>();
+    final hasHotelCandidates = loc.type == LocationType.hotel &&
+        (loc.hotelCandidates ?? const <Map<String, dynamic>>[])
+            .where((c) => c['name'] != loc.name)
+            .isNotEmpty;
+    showModalBottomSheet<void>(
       context: context,
-      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
-      builder: (ctx) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(20, 16, 20, 4),
-              child: Text(loc.name,
-                  style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: PreviewColors.ink)),
-            ),
-            if (loc.stayNote != null && loc.stayNote!.isNotEmpty)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(20, 0, 20, 4),
-                child: Align(
-                  alignment: Alignment.centerLeft,
-                  child: Text(loc.stayNote!, style: PreviewText.cardMeta),
-                ),
-              ),
-            const Padding(
-              padding: EdgeInsets.fromLTRB(20, 8, 20, 4),
-              child: Align(
-                alignment: Alignment.centerLeft,
-                child: Text('查看房型与价格（跳转第三方）', style: PreviewText.cardMeta),
-              ),
-            ),
-            ListTile(
-              dense: true,
-              leading: const Icon(Icons.map_rounded, size: 20, color: PreviewColors.green),
-              title: const Text('高德·详情与导航', style: TextStyle(fontSize: 14)),
-              onTap: () {
-                Navigator.pop(ctx);
-                _openExternal(OtaDeepLink.build(loc, OtaDeepLink.nav));
-              },
-            ),
-            ListTile(
-              dense: true,
-              leading: const Icon(Icons.flight_takeoff_rounded, size: 20, color: PreviewColors.teal),
-              title: Text('携程·${OtaDeepLink.buttonText(OtaDeepLink.purposeOf(loc))}',
-                  style: const TextStyle(fontSize: 14)),
-              onTap: () {
-                Navigator.pop(ctx);
-                _openOta(loc);
-              },
-            ),
-            // 【TL-10 回归】旧版此处有「美团·比价」，重写时丢失，补回。
-            // 用途固定传 meituan（不按地点类型推导）：任何地点都能比价。
-            ListTile(
-              dense: true,
-              leading: const Icon(Icons.storefront_rounded, size: 20, color: Color(0xFFE58E26)),
-              title: const Text('美团·比价', style: TextStyle(fontSize: 14)),
-              onTap: () {
-                Navigator.pop(ctx);
-                _openOtaWith(loc, OtaDeepLink.meituan);
-              },
-            ),
-            const Divider(height: 1, indent: 20, endIndent: 20),
-            ListTile(
-              dense: true,
-              leading: const Icon(Icons.confirmation_number_outlined, color: PreviewColors.teal),
-              title: const Text('进入一站式票务与预订管家'),
-              onTap: () {
-                Navigator.pop(ctx);
-                _openBookingHub();
-              },
-            ),
-            ListTile(
-              dense: true,
-              leading: const Icon(Icons.lightbulb_outline_rounded, color: Color(0xFFE58E26)),
-              title: const Text('记录吃玩与避坑经验'),
-              onTap: () {
-                Navigator.pop(ctx);
-                _editExperienceNote(loc);
-              },
-            ),
-            Row(
-              children: [
-                Expanded(
-                  child: ListTile(
-                    dense: true,
-                    leading: const Icon(Icons.arrow_upward_rounded, size: 18),
-                    title: const Text('上移一站', style: TextStyle(fontSize: 13.5)),
-                    onTap: () {
-                      Navigator.pop(ctx);
-                      _moveLocation(loc, -1);
-                    },
-                  ),
-                ),
-                Expanded(
-                  child: ListTile(
-                    dense: true,
-                    leading: const Icon(Icons.arrow_downward_rounded, size: 18),
-                    title: const Text('下移一站', style: TextStyle(fontSize: 13.5)),
-                    onTap: () {
-                      Navigator.pop(ctx);
-                      _moveLocation(loc, 1);
-                    },
-                  ),
-                ),
-              ],
-            ),
-            ListTile(
-              dense: true,
-              leading: const Icon(Icons.alt_route_rounded, color: PreviewColors.teal),
-              title: Text(loc.transport?.isIntercity == true ? '编辑跨城班次 / 航班号与起降时刻' : '编辑到达本站交通方式'),
-              onTap: () {
-                Navigator.pop(ctx);
-                _editTransportEdge(loc);
-              },
-            ),
-            if (_days.length > 1)
-              ListTile(
-                dense: true,
-                leading: const Icon(Icons.drive_file_move_outlined, color: PreviewColors.green2),
-                title: const Text('移到其他天'),
-                onTap: () {
-                  Navigator.pop(ctx);
-                  _moveLocationToDay(loc);
-                },
-              ),
-            ListTile(
-              dense: true,
-              leading: const Icon(Icons.timelapse_outlined, color: PreviewColors.green2),
-              title: const Text('调整停留时长'),
-              onTap: () {
-                Navigator.pop(ctx);
-                _editStay(loc);
-              },
-            ),
-            ListTile(
-              leading: const Icon(Icons.delete_outline, color: Colors.red),
-              title: const Text('从行程中移除', style: TextStyle(color: Colors.red)),
-              onTap: () {
-                Navigator.pop(ctx);
-                _removeLocation(loc);
-              },
-            ),
-            const SizedBox(height: 8),
-          ],
-        ),
+      isScrollControlled: true,
+      backgroundColor: CraftPalette.canvas,
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
+      builder: (_) => LocationElementSheet(
+        location: loc,
+        onSaveChanged: () {
+          _persistDays(_days);
+          provider.updateTrip(widget.trip);
+          if (mounted) setState(_anchor.markDirty);
+        },
+        onNav: () => _openExternal(OtaDeepLink.build(loc, OtaDeepLink.nav)),
+        onCtrip: () => _openOta(loc),
+        onMeituan: () => _openOtaWith(loc, OtaDeepLink.meituan),
+        onEditStay: () => _editStay(loc),
+        onMoveDay: () => _moveLocationToDay(loc),
+        onRemove: () => _removeLocation(loc),
+        onManualCost: () => _editManualCost(loc),
+        onSwitchHotel: hasHotelCandidates ? () => _showHotelSwitch(loc) : null,
+        onOpenDayGuide: _openLocalGuide,
+        onOpenPhotos: () => _openPhotoAlbum(initialLocationId: loc.id),
       ),
     );
   }
@@ -1448,6 +1333,7 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
       }
     }
 
+    final edgeId = loc.transport?.id;
     final result = await showModalBottomSheet<TransportEdgeEditResult>(
       context: context,
       isScrollControlled: true,
@@ -1457,11 +1343,22 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
         targetLocation: loc,
         previousLocation: prevLoc,
         fallbackFromCity: widget.trip.homeLocation?.city,
+        initialBookingStatus: loc.bookingStatus,
+        initialVoucherCode: loc.voucherCode,
+        photoCount: loc.transport?.photoIds.length ?? 0,
+        onOpenPhotos: edgeId != null
+            ? () => _openPhotoAlbum(initialTransportId: edgeId)
+            : null,
+        onOpenBookingUrl: () => _openOta(loc),
       ),
     );
     if (result == null || !mounted) return;
 
     loc.transport = result.transport;
+    if (result.bookingStatus != null) loc.bookingStatus = result.bookingStatus;
+    if (result.voucherCode != null || result.bookingStatus != null) {
+      loc.voucherCode = result.voucherCode;
+    }
     if (result.transport.durationMinutes != null) {
       loc.transportMinutes = result.transport.durationMinutes;
     }
@@ -1590,72 +1487,224 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
 
   // ---------------- 三态切换与双轨实时感知 ----------------
 
-  Widget _buildModeSwitcher() {
-    return Container(
-      color: Colors.white,
-      padding: const EdgeInsets.fromLTRB(10, 8, 8, 4),
-      child: Row(
-        children: [
-          Expanded(
-            child: SlidingSegmentedPill<_PreviewMode>(
-              value: _mode,
-              onChanged: _switchMode,
-              activeColor: OctopusColors.primary,
-              options: const [
-                SegmentedPillOption(value: _PreviewMode.plan, label: '规划', icon: Icons.edit_calendar_outlined),
-                SegmentedPillOption(value: _PreviewMode.go, label: '出行', icon: Icons.my_location_rounded),
-                SegmentedPillOption(value: _PreviewMode.memory, label: '回忆', icon: Icons.auto_awesome_outlined),
+  // ---------------- 「⋯」更多菜单（收起所有低频行程级操作） ----------------
+
+  void _showMoreMenu() {
+    final manifest = BookingManifestBuilder.build(widget.trip);
+    final actionable = manifest.actionableTotal <= 0 ? manifest.totalCount : manifest.actionableTotal;
+    final photoTotal = widget.trip.allLocations.fold<int>(0, (s, l) => s + l.photoIds.length);
+    final modeLabel = switch (_mode) {
+      _PreviewMode.plan => '规划',
+      _PreviewMode.go => '出行',
+      _PreviewMode.memory => '回忆',
+    };
+
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: CraftPalette.canvas,
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Center(
+                  child: Container(
+                    width: 36,
+                    height: 4,
+                    margin: const EdgeInsets.only(bottom: 12),
+                    decoration: BoxDecoration(
+                      color: CraftPalette.hairline,
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                  ),
+                ),
+                // 视图模式切换（默认自动按行程日期）
+                Text(
+                  '当前视图：$modeLabel${_manualModeOverride == null ? '（按日期自动）' : ''}',
+                  style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700, color: CraftPalette.inkSub),
+                ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  children: [
+                    _modeChip(ctx, '自动', _manualModeOverride == null, () {
+                      Navigator.pop(ctx);
+                      _setModeOverride(null);
+                    }),
+                    _modeChip(ctx, '规划', _manualModeOverride == _PreviewMode.plan, () {
+                      Navigator.pop(ctx);
+                      _setModeOverride(_PreviewMode.plan);
+                    }),
+                    _modeChip(ctx, '出行', _manualModeOverride == _PreviewMode.go, () {
+                      Navigator.pop(ctx);
+                      _setModeOverride(_PreviewMode.go);
+                    }),
+                    _modeChip(ctx, '回忆', _manualModeOverride == _PreviewMode.memory, () {
+                      Navigator.pop(ctx);
+                      _setModeOverride(_PreviewMode.memory);
+                    }),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                // 全行程总表快捷行
+                Row(
+                  children: [
+                    Expanded(
+                      child: _sheetSummaryBtn(
+                        Icons.confirmation_number_outlined,
+                        '票务总表 ${manifest.bookedCount}/$actionable',
+                        OctopusColors.primaryInk,
+                        () {
+                          Navigator.pop(ctx);
+                          _openBookingHub();
+                        },
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: _sheetSummaryBtn(
+                        Icons.photo_library_outlined,
+                        photoTotal > 0 ? '全部相册 $photoTotal' : '全部相册',
+                        const Color(0xFFB26A00),
+                        () {
+                          Navigator.pop(ctx);
+                          _openPhotoAlbum();
+                        },
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                _menuTile(Icons.auto_fix_high_rounded, '重新校准交通与时刻', () {
+                  Navigator.pop(ctx);
+                  _recalcSchedule();
+                }),
+                _menuTile(Icons.edit_outlined, '编辑行程', () {
+                  Navigator.pop(ctx);
+                  _openEdit();
+                }),
+                _menuTile(Icons.group_outlined, widget.trip.members.isEmpty ? '添加同行成员' : '管理同行成员 (${widget.trip.members.length})', () {
+                  Navigator.pop(ctx);
+                  _openMembers();
+                }),
+                _menuTile(Icons.wb_sunny_outlined, '查看当日天气与周边指南', () {
+                  Navigator.pop(ctx);
+                  _openLocalGuide();
+                }),
+                _menuTile(Icons.ios_share_rounded, '生成行程海报', () {
+                  Navigator.pop(ctx);
+                  _showPosterSheet();
+                }),
+                _menuTile(Icons.bookmark_border_rounded, '保存行程', () {
+                  Navigator.pop(ctx);
+                  _saveTrip();
+                }),
+                ValueListenableBuilder<bool>(
+                  valueListenable: CraftSfx.enabledNotifier,
+                  builder: (_, on, __) => SwitchListTile.adaptive(
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 6),
+                    dense: true,
+                    activeTrackColor: OctopusColors.primary,
+                    value: on,
+                    title: const Text('界面微音效', style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w600, color: CraftPalette.ink)),
+                    onChanged: (_) => CraftSfx.toggleEnabled(),
+                  ),
+                ),
               ],
             ),
           ),
-          const SizedBox(width: 6),
-          ValueListenableBuilder<bool>(
-            valueListenable: CraftSfx.enabledNotifier,
-            builder: (_, on, __) => InkWell(
-              borderRadius: BorderRadius.circular(9),
-              onTap: CraftSfx.toggleEnabled,
-              child: Container(
-                width: 34,
-                height: 34,
-                decoration: BoxDecoration(
-                  color: CraftPalette.surfaceMuted,
-                  borderRadius: BorderRadius.circular(9),
-                ),
-                child: Icon(
-                  on ? Icons.volume_up_rounded : Icons.volume_off_rounded,
-                  size: 16,
-                  color: on ? OctopusColors.primary : CraftPalette.inkDim,
-                ),
-              ),
-            ),
-          ),
-        ],
+        ),
       ),
     );
   }
 
-  Future<void> _switchMode(_PreviewMode next) async {
-    if (_mode == next) return;
+  Widget _modeChip(BuildContext ctx, String label, bool selected, VoidCallback onTap) {
+    return ChoiceChip(
+      label: Text(
+        label,
+        style: TextStyle(
+          fontSize: 13.5,
+          fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+          color: selected ? OctopusColors.primaryInk : CraftPalette.ink,
+        ),
+      ),
+      selected: selected,
+      selectedColor: OctopusColors.primarySoft,
+      backgroundColor: Colors.white,
+      side: BorderSide(color: selected ? OctopusColors.primary : CraftPalette.hairline),
+      onSelected: (_) => onTap(),
+    );
+  }
+
+  Widget _sheetSummaryBtn(IconData icon, String label, Color color, VoidCallback onTap) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(12),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: CraftPalette.hairline),
+        ),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(icon, size: 16, color: color),
+            const SizedBox(width: 5),
+            Flexible(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: color),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _menuTile(IconData icon, String label, VoidCallback onTap) {
+    return ListTile(
+      dense: true,
+      contentPadding: const EdgeInsets.symmetric(horizontal: 6),
+      leading: Icon(icon, size: 20, color: CraftPalette.ink),
+      title: Text(label, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: CraftPalette.ink)),
+      trailing: const Icon(Icons.chevron_right_rounded, size: 18, color: CraftPalette.inkDim),
+      onTap: onTap,
+    );
+  }
+
+  Future<void> _setModeOverride(_PreviewMode? override) async {
     setState(() {
-      _mode = next;
+      _manualModeOverride = override;
       _anchor.markDirty();
     });
     _gpsPollTimer?.cancel();
     _gpsPollTimer = null;
+    if (_mode == _PreviewMode.go) {
+      await _bootstrapLiveGps();
+    }
+  }
 
-    if (next == _PreviewMode.go) {
-      final perm = await _locationTracker.checkPermission();
-      if (!mounted) return;
-      setState(() => _locationPermission = perm);
-      if (perm == LocationPermissionStatus.granted) {
-        await _sampleGpsOnce(silentIfNoChange: true);
-        if (!mounted || _mode != _PreviewMode.go) return;
-        _gpsPollTimer = Timer.periodic(const Duration(seconds: 25), (_) {
-          if (mounted && _mode == _PreviewMode.go) {
-            _sampleGpsOnce(silentIfNoChange: true);
-          }
-        });
-      }
+  Future<void> _bootstrapLiveGps() async {
+    final perm = await _locationTracker.checkPermission();
+    if (!mounted) return;
+    setState(() => _locationPermission = perm);
+    if (perm == LocationPermissionStatus.granted) {
+      await _sampleGpsOnce(silentIfNoChange: true);
+      if (!mounted || _mode != _PreviewMode.go) return;
+      _gpsPollTimer = Timer.periodic(const Duration(seconds: 25), (_) {
+        if (mounted && _mode == _PreviewMode.go) {
+          _sampleGpsOnce(silentIfNoChange: true);
+        }
+      });
     }
   }
 
@@ -1952,86 +2001,7 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
     setState(_anchor.markDirty);
   }
 
-  // ---------------- 一站式工作台快捷条 & 动态重算 ----------------
-
-  Widget _buildWorkspaceQuickStrip() {
-    final manifest = BookingManifestBuilder.build(widget.trip);
-    final actionable = manifest.actionableTotal <= 0 ? manifest.totalCount : manifest.actionableTotal;
-    final photoTotal = widget.trip.allLocations.fold<int>(0, (s, l) => s + l.photoIds.length);
-
-    return Container(
-      color: Colors.white,
-      padding: const EdgeInsets.fromLTRB(12, 6, 12, 10),
-      child: Row(
-        children: [
-          Expanded(
-            child: _hubPill(
-              icon: Icons.confirmation_number_outlined,
-              label: '票务 ${manifest.bookedCount}/$actionable',
-              color: const Color(0xFF5B58D6),
-              bg: const Color(0xFFEEF0FF),
-              onTap: _openBookingHub,
-            ),
-          ),
-          const SizedBox(width: 8),
-          Expanded(
-            child: _hubPill(
-              icon: Icons.wb_sunny_outlined,
-              label: '指南',
-              color: const Color(0xFF0D9B84),
-              bg: const Color(0xFFF0FBF8),
-              onTap: _openLocalGuide,
-            ),
-          ),
-          const SizedBox(width: 8),
-          Expanded(
-            child: _hubPill(
-              icon: Icons.photo_library_outlined,
-              label: photoTotal > 0 ? '相册 $photoTotal' : '相册',
-              color: const Color(0xFFB26A00),
-              bg: const Color(0xFFFFF8E1),
-              onTap: () => _openPhotoAlbum(),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _hubPill({
-    required IconData icon,
-    required String label,
-    required Color color,
-    required Color bg,
-    required VoidCallback onTap,
-  }) {
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(12),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
-        decoration: BoxDecoration(
-          color: bg,
-          borderRadius: BorderRadius.circular(12),
-        ),
-        child: Row(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Icon(icon, size: 16, color: color),
-            const SizedBox(width: 5),
-            Flexible(
-              child: Text(
-                label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700, color: color),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
+  // ---------------- 动态重算 ----------------
 
   Widget _buildRecalcPromptBanner() {
     return Container(
@@ -2089,33 +2059,6 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
       );
     } finally {
       if (mounted) setState(() => _recalculating = false);
-    }
-  }
-
-  Future<void> _moveLocation(Location loc, int delta) async {
-    final days = _days;
-    for (var di = 0; di < days.length; di++) {
-      final list = List<Location>.from(days[di].locations);
-      final idx = list.indexWhere((l) => l.id == loc.id);
-      if (idx < 0) continue;
-      final nextIdx = idx + delta;
-      if (nextIdx < 0 || nextIdx >= list.length) return;
-      final item = list.removeAt(idx);
-      list.insert(nextIdx, item);
-      days[di] = TripDay(
-        id: days[di].id,
-        date: days[di].date,
-        dayNumber: days[di].dayNumber,
-        locations: list,
-      );
-      _persistDays(days);
-      await context.read<TripProvider>().updateTrip(widget.trip);
-      if (!mounted) return;
-      setState(() {
-        _needsRecalc = true;
-        _anchor.markDirty();
-      });
-      return;
     }
   }
 
