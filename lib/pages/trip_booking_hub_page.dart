@@ -95,20 +95,20 @@ class _TripBookingHubPageState extends State<TripBookingHubPage> {
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
-                  '预订准备进度：已备齐 ${m.bookedCount} / ${actionable <= 0 ? m.totalCount : actionable} 项',
-                  style: const TextStyle(color: Colors.white, fontSize: 15, fontWeight: FontWeight.bold),
+                  '已预订 ${m.bookedCount} / ${actionable <= 0 ? m.totalCount : actionable}',
+                  style: const TextStyle(color: Colors.white, fontSize: 17, fontWeight: FontWeight.w800),
                 ),
               ),
               if (m.confirmedManualTotal > 0)
                 Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                   decoration: BoxDecoration(
-                    color: Colors.white.withValues(alpha: 0.18),
+                    color: Colors.white.withValues(alpha: 0.2),
                     borderRadius: BorderRadius.circular(10),
                   ),
                   child: Text(
-                    '已记实付 ¥${CostAggregator.fmtAmount(m.confirmedManualTotal)}',
-                    style: const TextStyle(color: Colors.white, fontSize: 11.5, fontWeight: FontWeight.w600),
+                    '已记 ¥${CostAggregator.fmtAmount(m.confirmedManualTotal)}',
+                    style: const TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.w700),
                   ),
                 ),
             ],
@@ -125,12 +125,11 @@ class _TripBookingHubPageState extends State<TripBookingHubPage> {
           ),
           const SizedBox(height: 10),
           Text(
-            '跨城车票 ${m.transports.length} 段 · 酒店 ${m.hotels.length} 单（连住已自动合并） · 景点 ${m.tickets.length} 处\n'
-            '点击平台链接可带日期/城市直接比价购买；购后登记车次或凭证号即可在行程中随时复制出示。',
+            '车票 ${m.transports.length} · 酒店 ${m.hotels.length} · 门票 ${m.tickets.length}',
             style: TextStyle(
-              color: Colors.white.withValues(alpha: 0.88),
-              fontSize: 11.5,
-              height: 1.45,
+              color: Colors.white.withValues(alpha: 0.92),
+              fontSize: 13.5,
+              fontWeight: FontWeight.w500,
             ),
           ),
         ],
@@ -140,15 +139,15 @@ class _TripBookingHubPageState extends State<TripBookingHubPage> {
 
   Widget _buildFilterStrip(TripBookingManifest m) {
     final items = <({_HubFilter f, String label})>[
-      (f: _HubFilter.all, label: '全部 (${m.totalCount})'),
-      (f: _HubFilter.transit, label: '🚄 车票机票 (${m.transports.length})'),
-      (f: _HubFilter.hotel, label: '🏨 酒店连住 (${m.hotels.length})'),
-      (f: _HubFilter.ticket, label: '🎟 景点门票 (${m.tickets.length})'),
-      (f: _HubFilter.bookedOnly, label: '✅ 出示凭证 (${m.bookedCount})'),
+      (f: _HubFilter.all, label: '全部 ${m.totalCount}'),
+      (f: _HubFilter.transit, label: '车票 ${m.transports.length}'),
+      (f: _HubFilter.hotel, label: '酒店 ${m.hotels.length}'),
+      (f: _HubFilter.ticket, label: '门票 ${m.tickets.length}'),
+      (f: _HubFilter.bookedOnly, label: '凭证 ${m.bookedCount}'),
     ];
 
     return SizedBox(
-      height: 42,
+      height: 46,
       child: ListView.separated(
         scrollDirection: Axis.horizontal,
         padding: const EdgeInsets.symmetric(horizontal: 16),
@@ -158,7 +157,7 @@ class _TripBookingHubPageState extends State<TripBookingHubPage> {
           final item = items[idx];
           final active = _filter == item.f;
           return ChoiceChip(
-            label: Text(item.label, style: const TextStyle(fontSize: 12)),
+            label: Text(item.label, style: const TextStyle(fontSize: 13.5)),
             selected: active,
             selectedColor: AppColors.primarySoft,
             labelStyle: TextStyle(

@@ -338,21 +338,19 @@ class _LocalGuidePageState extends State<LocalGuidePage> {
         children: [
           const Row(
             children: [
-              Icon(Icons.lightbulb_outline_rounded, size: 18, color: Color(0xFFE58E26)),
+              Icon(Icons.lightbulb_outline_rounded, size: 19, color: Color(0xFFE58E26)),
               SizedBox(width: 6),
-              Text('当日各站游玩经验与避坑笔记', style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.bold)),
+              Text('游玩与避坑笔记', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
             ],
           ),
-          const SizedBox(height: 4),
-          const Text('汇总场馆预约规则、停止入场提醒与你记录的吃玩心得', style: TextStyle(fontSize: 11.5, color: AppColors.textSub)),
-          const SizedBox(height: 8),
+          const SizedBox(height: 10),
           if (day.locations.isEmpty)
-            const Text('当日暂无站点', style: TextStyle(fontSize: 12, color: AppColors.textSub))
+            const Text('暂无站点', style: TextStyle(fontSize: 14, color: AppColors.textSub))
           else
             ...day.locations.map((loc) {
               final tips = _localFallbackSpotTips(loc);
               return Padding(
-                padding: const EdgeInsets.symmetric(vertical: 6),
+                padding: const EdgeInsets.symmetric(vertical: 7),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
@@ -361,33 +359,31 @@ class _LocalGuidePageState extends State<LocalGuidePage> {
                         Expanded(
                           child: Text(
                             loc.name,
-                            style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600, color: AppColors.textPrimary),
+                            style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: AppColors.textPrimary),
                           ),
                         ),
                         TextButton.icon(
                           onPressed: () => _editExperienceNote(loc),
-                          icon: const Icon(Icons.edit_note_rounded, size: 15),
+                          icon: const Icon(Icons.edit_note_rounded, size: 17),
                           label: Text(
-                            loc.experienceNote == null || loc.experienceNote!.isEmpty ? '写经验' : '改经验',
-                            style: const TextStyle(fontSize: 11.5),
+                            loc.experienceNote == null || loc.experienceNote!.isEmpty ? '记一条' : '修改',
+                            style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
                           ),
                           style: TextButton.styleFrom(
                             foregroundColor: AppColors.primary,
-                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                             minimumSize: Size.zero,
                             tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                           ),
                         ),
                       ],
                     ),
-                    if (tips.isEmpty)
-                      const Text('暂无特别避坑提示，可点击右侧记录你的美食/机位经验', style: TextStyle(fontSize: 11.5, color: AppColors.textSub))
-                    else
+                    if (tips.isNotEmpty)
                       ...tips.map((t) => Padding(
-                            padding: const EdgeInsets.only(top: 3),
+                            padding: const EdgeInsets.only(top: 4),
                             child: Text(
-                              '· [${t['tag']}] ${t['text']}',
-                              style: const TextStyle(fontSize: 12, color: AppColors.textSub, height: 1.4),
+                              '${t['tag']} · ${t['text']}',
+                              style: const TextStyle(fontSize: 13.5, color: AppColors.textSub, height: 1.4),
                             ),
                           )),
                   ],
@@ -420,9 +416,7 @@ class _LocalGuidePageState extends State<LocalGuidePage> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(title, style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.bold)),
-          const SizedBox(height: 2),
-          Text(subtitle, style: const TextStyle(fontSize: 11.5, color: AppColors.textSub)),
+          Text(title, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
           const SizedBox(height: 10),
           if (loading && items.isEmpty)
             const Padding(

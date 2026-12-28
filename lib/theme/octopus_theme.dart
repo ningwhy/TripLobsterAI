@@ -75,6 +75,13 @@ class OctopusTheme {
         brightness: Brightness.light,
       ),
       scaffoldBackgroundColor: OctopusColors.cardPlain,
+      textTheme: const TextTheme(
+        titleLarge: TextStyle(fontSize: 20, fontWeight: FontWeight.w800, color: OctopusColors.ink),
+        titleMedium: TextStyle(fontSize: 16.5, fontWeight: FontWeight.w700, color: OctopusColors.ink),
+        bodyLarge: TextStyle(fontSize: 15.5, color: OctopusColors.ink, height: 1.4),
+        bodyMedium: TextStyle(fontSize: 14, color: OctopusColors.ink, height: 1.38),
+        bodySmall: TextStyle(fontSize: 13, color: OctopusColors.sub, height: 1.35),
+      ),
       appBarTheme: const AppBarTheme(
         backgroundColor: Colors.white,
         foregroundColor: OctopusColors.ink,

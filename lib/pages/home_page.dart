@@ -190,7 +190,7 @@ class _HomePageState extends State<HomePage> {
                   Text(
                     label,
                     style: TextStyle(
-                      fontSize: 10.5,
+                      fontSize: 12,
                       fontWeight: active ? FontWeight.w700 : FontWeight.w500,
                       color: active ? OctopusColors.primaryInk : OctopusColors.sub,
                     ),
@@ -204,15 +204,15 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
-  // ================= 首页 Tab（章鱼旅行新版） =================
+  // ================= 首页 Tab（章鱼旅行大字极简版） =================
   Widget _buildHomeTab() {
     return ListView(
-      padding: const EdgeInsets.only(bottom: 28),
+      padding: const EdgeInsets.only(bottom: 32),
       children: [
         _buildHeroHeader(),
-        _sectionTitle('一站式出行工具', badge: '全部打通'),
+        const SizedBox(height: 18),
         _buildQuickActions(),
-        _sectionTitle('精选灵感路线', icon: Icons.auto_awesome_rounded, iconColor: OctopusColors.primary),
+        _sectionTitle('灵感路线'),
         _buildInspirationRow(),
         _sectionTitle('我的行程', key: _tripSectionKey),
         Consumer<TripProvider>(
@@ -286,48 +286,35 @@ class _HomePageState extends State<HomePage> {
                   ),
                   const SizedBox(width: 11),
                   const Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          '章鱼旅行',
-                          style: TextStyle(
-                            fontSize: 21,
-                            fontWeight: FontWeight.w800,
-                            color: Colors.white,
-                            letterSpacing: 0.4,
-                          ),
-                        ),
-                        SizedBox(height: 2),
-                        Text(
-                          '行程 · 票务 · 天气攻略 · 团队相册',
-                          style: TextStyle(
-                            fontSize: 11.5,
-                            color: Color(0xFFE6E3FF),
-                          ),
-                        ),
-                      ],
+                    child: Text(
+                      '章鱼旅行',
+                      style: TextStyle(
+                        fontSize: 24,
+                        fontWeight: FontWeight.w800,
+                        color: Colors.white,
+                        letterSpacing: 0.3,
+                      ),
                     ),
                   ),
                   GestureDetector(
                     key: _craftBtnKey,
                     onTap: _openCraftShowcase,
                     child: Container(
-                      margin: const EdgeInsets.only(right: 6),
-                      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
+                      margin: const EdgeInsets.only(right: 8),
+                      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
                       decoration: BoxDecoration(
-                        color: Colors.white.withValues(alpha: 0.18),
+                        color: Colors.white.withValues(alpha: 0.2),
                         borderRadius: BorderRadius.circular(999),
-                        border: Border.all(color: Colors.white.withValues(alpha: 0.24)),
+                        border: Border.all(color: Colors.white.withValues(alpha: 0.26)),
                       ),
                       child: const Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          Icon(Icons.auto_awesome_rounded, size: 13, color: Colors.white),
-                          SizedBox(width: 3),
+                          Icon(Icons.auto_awesome_rounded, size: 14, color: Colors.white),
+                          SizedBox(width: 4),
                           Text(
-                            '灵感库',
-                            style: TextStyle(fontSize: 11.5, color: Colors.white, fontWeight: FontWeight.w700),
+                            '灵感',
+                            style: TextStyle(fontSize: 13, color: Colors.white, fontWeight: FontWeight.w700),
                           ),
                         ],
                       ),
@@ -336,25 +323,20 @@ class _HomePageState extends State<HomePage> {
                   GestureDetector(
                     onTap: () => _editHomeLocation(context),
                     child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
                       decoration: BoxDecoration(
-                        color: Colors.white.withValues(alpha: 0.18),
+                        color: Colors.white.withValues(alpha: 0.2),
                         borderRadius: BorderRadius.circular(999),
-                        border: Border.all(color: Colors.white.withValues(alpha: 0.24)),
+                        border: Border.all(color: Colors.white.withValues(alpha: 0.26)),
                       ),
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          const Icon(Icons.location_on_rounded, size: 13, color: Colors.white),
+                          const Icon(Icons.location_on_rounded, size: 14, color: Colors.white),
                           const SizedBox(width: 3),
                           Text(
                             city,
-                            style: const TextStyle(fontSize: 12, color: Colors.white, fontWeight: FontWeight.w600),
-                          ),
-                          const SizedBox(width: 4),
-                          Text(
-                            _clock,
-                            style: const TextStyle(fontSize: 11, color: Color(0xFFE4E0FF)),
+                            style: const TextStyle(fontSize: 13, color: Colors.white, fontWeight: FontWeight.w700),
                           ),
                         ],
                       ),
@@ -397,40 +379,30 @@ class _HomePageState extends State<HomePage> {
                     ),
                     child: Row(
                       children: [
-                        const Icon(Icons.auto_awesome_rounded, color: OctopusColors.primary, size: 20),
+                        const Icon(Icons.auto_awesome_rounded, color: OctopusColors.primary, size: 22),
                         const SizedBox(width: 10),
                         const Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                '想去哪里玩？支持多城连玩与攻略粘贴',
-                                style: TextStyle(
-                                  fontSize: 13.5,
-                                  fontWeight: FontWeight.w600,
-                                  color: OctopusColors.ink,
-                                ),
-                              ),
-                              SizedBox(height: 2),
-                              Text(
-                                'AI 自动排日程 · 算门票车票 · 查天气避坑',
-                                style: TextStyle(fontSize: 11, color: OctopusColors.sub),
-                              ),
-                            ],
+                          child: Text(
+                            '想去哪儿玩？',
+                            style: TextStyle(
+                              fontSize: 16,
+                              fontWeight: FontWeight.w600,
+                              color: OctopusColors.ink,
+                            ),
                           ),
                         ),
                         Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 8),
+                          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
                           decoration: BoxDecoration(
                             gradient: const LinearGradient(
                               colors: [OctopusColors.primary, OctopusColors.primaryDeep],
                             ),
-                            borderRadius: BorderRadius.circular(12),
+                            borderRadius: BorderRadius.circular(13),
                           ),
                           child: const Text(
                             'AI 规划',
                             style: TextStyle(
-                              fontSize: 12,
+                              fontSize: 14,
                               fontWeight: FontWeight.w700,
                               color: Colors.white,
                             ),
@@ -467,7 +439,7 @@ class _HomePageState extends State<HomePage> {
           Text(
             text,
             style: const TextStyle(
-              fontSize: 16,
+              fontSize: 19,
               fontWeight: FontWeight.w800,
               color: OctopusColors.ink,
             ),
@@ -499,7 +471,7 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
-  // ---- 一站式出行工具（四语义色卡片） ----
+  // ---- 快捷工具（图标 + 2 字大标题，零蚂蚁字） ----
   Widget _buildQuickActions() {
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16),
@@ -508,8 +480,7 @@ class _HomePageState extends State<HomePage> {
           Expanded(
             child: _quickActionCard(
               icon: Icons.edit_calendar_rounded,
-              label: '四步建行程',
-              sub: '选交通定酒店',
+              label: '新建',
               accent: OctopusColors.primary,
               bg: OctopusColors.primarySoft,
               onTap: () => _createNewTrip(context),
@@ -519,8 +490,7 @@ class _HomePageState extends State<HomePage> {
           Expanded(
             child: _quickActionCard(
               icon: Icons.confirmation_number_rounded,
-              label: '票务管家',
-              sub: '车票酒店门票',
+              label: '票务',
               accent: OctopusColors.cardRed,
               bg: const Color(0xFFFFEFF1),
               onTap: _openLatestBookingHub,
@@ -530,8 +500,7 @@ class _HomePageState extends State<HomePage> {
           Expanded(
             child: _quickActionCard(
               icon: Icons.wb_sunny_rounded,
-              label: '当地指南',
-              sub: '天气吃玩避坑',
+              label: '指南',
               accent: OctopusColors.cardOrange,
               bg: const Color(0xFFFFF4EA),
               onTap: _openLatestLocalGuide,
@@ -541,8 +510,7 @@ class _HomePageState extends State<HomePage> {
           Expanded(
             child: _quickActionCard(
               icon: Icons.photo_camera_back_rounded,
-              label: '团队相册',
-              sub: '按地点人物管',
+              label: '相册',
               accent: OctopusColors.cardGreen,
               bg: const Color(0xFFEAF9F2),
               onTap: _openLatestPhotoAlbum,
@@ -556,49 +524,40 @@ class _HomePageState extends State<HomePage> {
   Widget _quickActionCard({
     required IconData icon,
     required String label,
-    required String sub,
     required Color accent,
     required Color bg,
     required VoidCallback onTap,
   }) {
     return Material(
       color: Colors.white,
-      borderRadius: BorderRadius.circular(16),
+      borderRadius: BorderRadius.circular(18),
       child: InkWell(
         onTap: onTap,
-        borderRadius: BorderRadius.circular(16),
+        borderRadius: BorderRadius.circular(18),
         child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 12),
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 15),
           decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(16),
+            borderRadius: BorderRadius.circular(18),
             border: Border.all(color: OctopusColors.cardLine),
             boxShadow: AppColors.cardShadow,
           ),
           child: Column(
             children: [
               Container(
-                width: 40,
-                height: 40,
-                decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(12)),
-                child: Icon(icon, color: accent, size: 21),
+                width: 44,
+                height: 44,
+                decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(14)),
+                child: Icon(icon, color: accent, size: 23),
               ),
-              const SizedBox(height: 8),
+              const SizedBox(height: 9),
               Text(
                 label,
                 maxLines: 1,
-                overflow: TextOverflow.ellipsis,
                 style: const TextStyle(
-                  fontSize: 12,
+                  fontSize: 14,
                   fontWeight: FontWeight.w700,
                   color: OctopusColors.ink,
                 ),
-              ),
-              const SizedBox(height: 2),
-              Text(
-                sub,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(fontSize: 9.5, color: OctopusColors.sub),
               ),
             ],
           ),
@@ -649,17 +608,17 @@ class _HomePageState extends State<HomePage> {
     Navigator.push(context, MaterialPageRoute(builder: (_) => TripPhotoAlbumPage(trip: trip)));
   }
 
-  // ---- 精选灵感路线（章鱼旅行语义渐变） ----
+  // ---- 精选灵感路线（极简大字渐变卡） ----
   static const _inspo = [
-    {'city': '杭州', 'title': '杭州湖山慢游', 'sub': '3天 · 西湖灵隐', 'emoji': '🍃', 'c1': 0xFF7C6DF7, 'c2': 0xFF5B58D6},
-    {'city': '上海', 'title': '上海 Citywalk', 'sub': '3天 · 外滩武康路', 'emoji': '🏙️', 'c1': 0xFF3FCB8E, 'c2': 0xFF23A670},
-    {'city': '成都', 'title': '成都茶馆美食', 'sub': '4天 · 熊猫宽窄巷', 'emoji': '🐼', 'c1': 0xFFFFA45C, 'c2': 0xFFE87A35},
-    {'city': '苏州', 'title': '苏杭多城走廊', 'sub': '5天 · 园林西湖', 'emoji': '🚄', 'c1': 0xFFFF6B7C, 'c2': 0xFFE34B60},
+    {'city': '杭州', 'title': '杭州', 'sub': '3天', 'emoji': '🍃', 'c1': 0xFF7C6DF7, 'c2': 0xFF5B58D6},
+    {'city': '上海', 'title': '上海', 'sub': '3天', 'emoji': '🏙️', 'c1': 0xFF3FCB8E, 'c2': 0xFF23A670},
+    {'city': '成都', 'title': '成都', 'sub': '4天', 'emoji': '🐼', 'c1': 0xFFFFA45C, 'c2': 0xFFE87A35},
+    {'city': '苏州', 'title': '苏杭', 'sub': '5天', 'emoji': '🚄', 'c1': 0xFFFF6B7C, 'c2': 0xFFE34B60},
   ];
 
   Widget _buildInspirationRow() {
     return SizedBox(
-      height: 132,
+      height: 118,
       child: ListView(
         scrollDirection: Axis.horizontal,
         padding: const EdgeInsets.symmetric(horizontal: 16),
@@ -680,10 +639,10 @@ class _HomePageState extends State<HomePage> {
         MaterialPageRoute(builder: (_) => AiPlanPage(initialCity: d['city'] as String)),
       ),
       child: Container(
-        width: 148,
-        padding: const EdgeInsets.all(13),
+        width: 136,
+        padding: const EdgeInsets.all(15),
         decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(16),
+          borderRadius: BorderRadius.circular(18),
           gradient: LinearGradient(
             begin: Alignment.topLeft,
             end: Alignment.bottomRight,
@@ -691,7 +650,7 @@ class _HomePageState extends State<HomePage> {
           ),
           boxShadow: [
             BoxShadow(
-              color: Color(d['c1'] as int).withValues(alpha: 0.26),
+              color: Color(d['c1'] as int).withValues(alpha: 0.24),
               blurRadius: 12,
               offset: const Offset(0, 4),
             ),
@@ -704,38 +663,27 @@ class _HomePageState extends State<HomePage> {
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
                 Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                  padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
                   decoration: BoxDecoration(
-                    color: Colors.white.withValues(alpha: 0.22),
+                    color: Colors.white.withValues(alpha: 0.24),
                     borderRadius: BorderRadius.circular(999),
                   ),
                   child: Text(
                     d['sub'] as String,
-                    style: const TextStyle(fontSize: 10, color: Colors.white, fontWeight: FontWeight.w600),
+                    style: const TextStyle(fontSize: 12.5, color: Colors.white, fontWeight: FontWeight.w700),
                   ),
                 ),
-                Text(d['emoji'] as String, style: const TextStyle(fontSize: 22)),
+                Text(d['emoji'] as String, style: const TextStyle(fontSize: 24)),
               ],
             ),
             const Spacer(),
             Text(
               d['title'] as String,
               style: const TextStyle(
-                fontSize: 14.5,
+                fontSize: 19,
                 fontWeight: FontWeight.w800,
                 color: Colors.white,
               ),
-            ),
-            const SizedBox(height: 3),
-            Row(
-              children: [
-                Text(
-                  '一键生成同款',
-                  style: TextStyle(fontSize: 10.5, color: Colors.white.withValues(alpha: 0.88)),
-                ),
-                const SizedBox(width: 2),
-                Icon(Icons.arrow_forward_rounded, size: 12, color: Colors.white.withValues(alpha: 0.9)),
-              ],
             ),
           ],
         ),
@@ -768,14 +716,14 @@ class _HomePageState extends State<HomePage> {
             ),
             const SizedBox(height: 14),
             const Text(
-              '还没有规划中的行程',
-              style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: OctopusColors.ink),
+              '还没有行程',
+              style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800, color: OctopusColors.ink),
             ),
-            const SizedBox(height: 5),
+            const SizedBox(height: 6),
             const Text(
-              '用 AI 一键生成，或四步引导手动搭配交通与酒店',
+              '点下方开始规划',
               textAlign: TextAlign.center,
-              style: TextStyle(fontSize: 12.5, color: OctopusColors.sub),
+              style: TextStyle(fontSize: 14, color: OctopusColors.sub),
             ),
             const SizedBox(height: 18),
             Row(
@@ -860,14 +808,14 @@ class _HomePageState extends State<HomePage> {
                       child: Text(
                         trip.name,
                         style: const TextStyle(
-                          fontSize: 16,
+                          fontSize: 18,
                           fontWeight: FontWeight.w800,
                           color: OctopusColors.ink,
                         ),
                       ),
                     ),
                     Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
                       decoration: BoxDecoration(
                         color: OctopusColors.primarySoft,
                         borderRadius: BorderRadius.circular(999),
@@ -875,7 +823,7 @@ class _HomePageState extends State<HomePage> {
                       child: Text(
                         '${trip.totalDays}天',
                         style: const TextStyle(
-                          fontSize: 11.5,
+                          fontSize: 13,
                           color: OctopusColors.primaryInk,
                           fontWeight: FontWeight.w700,
                         ),
@@ -883,40 +831,18 @@ class _HomePageState extends State<HomePage> {
                     ),
                   ],
                 ),
-                const SizedBox(height: 8),
-                Row(
-                  children: [
-                    const Icon(Icons.calendar_today_rounded, size: 13.5, color: OctopusColors.sub),
-                    const SizedBox(width: 4),
-                    Text(
-                      _formatDateRange(trip.startDate, trip.endDate),
-                      style: const TextStyle(fontSize: 12.5, color: OctopusColors.sub),
-                    ),
-                    const SizedBox(width: 14),
-                    const Icon(Icons.place_outlined, size: 14.5, color: OctopusColors.sub),
-                    const SizedBox(width: 3),
-                    Text(
-                      '${trip.allLocations.length}个地点',
-                      style: const TextStyle(fontSize: 12.5, color: OctopusColors.sub),
-                    ),
-                    if (trip.members.isNotEmpty) ...[
-                      const SizedBox(width: 14),
-                      const Icon(Icons.people_outline_rounded, size: 14.5, color: OctopusColors.sub),
-                      const SizedBox(width: 3),
-                      Text(
-                        '${trip.members.length}人同行',
-                        style: const TextStyle(fontSize: 12.5, color: OctopusColors.sub),
-                      ),
-                    ],
-                  ],
+                const SizedBox(height: 9),
+                Text(
+                  '${_formatDateRange(trip.startDate, trip.endDate)} · ${trip.allLocations.length}站${trip.members.isNotEmpty ? ' · ${trip.members.length}人' : ''}',
+                  style: const TextStyle(fontSize: 13.5, color: OctopusColors.sub, fontWeight: FontWeight.w500),
                 ),
-                const SizedBox(height: 12),
+                const SizedBox(height: 14),
                 // 行程内一站式直达胶囊条
                 Row(
                   children: [
                     _tripPill(
                       icon: Icons.confirmation_number_outlined,
-                      label: '票务预订',
+                      label: '票务',
                       color: OctopusColors.cardRed,
                       bg: const Color(0xFFFFEFF1),
                       onTap: () => Navigator.push(
@@ -927,7 +853,7 @@ class _HomePageState extends State<HomePage> {
                     const SizedBox(width: 8),
                     _tripPill(
                       icon: Icons.wb_sunny_outlined,
-                      label: '天气指南',
+                      label: '指南',
                       color: OctopusColors.cardOrange,
                       bg: const Color(0xFFFFF4EA),
                       onTap: () => Navigator.push(
@@ -938,7 +864,7 @@ class _HomePageState extends State<HomePage> {
                     const SizedBox(width: 8),
                     _tripPill(
                       icon: Icons.photo_library_outlined,
-                      label: '团队相册',
+                      label: '相册',
                       color: OctopusColors.cardGreen,
                       bg: const Color(0xFFEAF9F2),
                       onTap: () => Navigator.push(
@@ -968,19 +894,19 @@ class _HomePageState extends State<HomePage> {
         onTap: onTap,
         borderRadius: BorderRadius.circular(10),
         child: Container(
-          padding: const EdgeInsets.symmetric(vertical: 7),
+          padding: const EdgeInsets.symmetric(vertical: 9),
           decoration: BoxDecoration(
             color: bg,
-            borderRadius: BorderRadius.circular(10),
+            borderRadius: BorderRadius.circular(12),
           ),
           child: Row(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              Icon(icon, size: 13.5, color: color),
-              const SizedBox(width: 4),
+              Icon(icon, size: 15, color: color),
+              const SizedBox(width: 5),
               Text(
                 label,
-                style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: color),
+                style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700, color: color),
               ),
             ],
           ),

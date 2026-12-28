@@ -87,6 +87,9 @@ class LocationCard extends StatelessWidget {
   /// 手动记录/微调真实离开时刻（无定位权限时的辅助通道）
   final VoidCallback? onRecordLeave;
 
+  /// 极简大字模式（预览页开启，减少冗余副行与操作链；默认 false 保持既有单测 100% 兼容）
+  final bool concise;
+
   const LocationCard({
     super.key,
     required this.location,
@@ -109,6 +112,7 @@ class LocationCard extends StatelessWidget {
     this.isMemoryMode = false,
     this.onRecordArrival,
     this.onRecordLeave,
+    this.concise = false,
   });
 
   @override
@@ -120,10 +124,10 @@ class LocationCard extends StatelessWidget {
       onTap: onTap,
       child: Container(
         margin: const EdgeInsets.fromLTRB(0, 0, 12, 0),
-        padding: const EdgeInsets.fromLTRB(12, 10, 12, 8),
+        padding: EdgeInsets.fromLTRB(14, concise ? 13 : 10, 14, concise ? 12 : 8),
         decoration: BoxDecoration(
           color: PreviewColors.cardBg,
-          borderRadius: BorderRadius.circular(12),
+          borderRadius: BorderRadius.circular(concise ? 16 : 12),
           // 只有**阻塞**描红边：提醒级不描边（否则三级提示视觉上糊成一片，
           // 用户分不清哪个必须改）。红框语义专属于"排不下/赶不上"。
           border: issue?.severity == IssueSeverity.blocking
@@ -159,15 +163,15 @@ class LocationCard extends StatelessWidget {
                   const DecoratedBox(
                     decoration: BoxDecoration(
                       color: Color(0xFFEAF9F2),
-                      borderRadius: BorderRadius.all(Radius.circular(5)),
+                      borderRadius: BorderRadius.all(Radius.circular(6)),
                     ),
                     child: Padding(
-                      padding: EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+                      padding: EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                       child: Text(
-                        '☀️ 日初起点',
+                        '出发',
                         style: TextStyle(
-                          fontSize: 9.5,
-                          fontWeight: FontWeight.w600,
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w700,
                           color: Color(0xFF1B8F5E),
                         ),
                       ),
@@ -178,15 +182,15 @@ class LocationCard extends StatelessWidget {
                   const DecoratedBox(
                     decoration: BoxDecoration(
                       color: Color(0xFFEAF9F2),
-                      borderRadius: BorderRadius.all(Radius.circular(5)),
+                      borderRadius: BorderRadius.all(Radius.circular(6)),
                     ),
                     child: Padding(
-                      padding: EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+                      padding: EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                       child: Text(
-                        '🏠 行程终点',
+                        '终点',
                         style: TextStyle(
-                          fontSize: 9.5,
-                          fontWeight: FontWeight.w600,
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w700,
                           color: Color(0xFF1B8F5E),
                         ),
                       ),
@@ -197,21 +201,21 @@ class LocationCard extends StatelessWidget {
                   const DecoratedBox(
                     decoration: BoxDecoration(
                       color: Color(0xFFEEF0FF),
-                      borderRadius: BorderRadius.all(Radius.circular(5)),
+                      borderRadius: BorderRadius.all(Radius.circular(6)),
                     ),
                     child: Padding(
-                      padding: EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+                      padding: EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                       child: Text(
-                        '🌙 当晚住宿',
+                        '当晚',
                         style: TextStyle(
-                          fontSize: 9.5,
-                          fontWeight: FontWeight.w600,
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w700,
                           color: Color(0xFF5B58D6),
                         ),
                       ),
                     ),
                   ),
-                ] else if (loc.isAutoAdded) ...[
+                ] else if (!concise && loc.isAutoAdded) ...[
                   const SizedBox(width: 6),
                   const DecoratedBox(
                     decoration: BoxDecoration(
@@ -248,14 +252,16 @@ class LocationCard extends StatelessWidget {
                 ],
               ],
             ),
-            const SizedBox(height: 4),
-            // ② meta
-            Text(
-              _metaText(loc, peopleCount: peopleCount),
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: PreviewText.cardMeta,
-            ),
+            // ② meta（concise 模式只展示 1 行最关键事实：停留时长 · 营业时间，不重复上方交通线）
+            if (!concise || _conciseMetaText(loc).isNotEmpty) ...[
+              const SizedBox(height: 5),
+              Text(
+                concise ? _conciseMetaText(loc) : _metaText(loc, peopleCount: peopleCount),
+                maxLines: concise ? 1 : 2,
+                overflow: TextOverflow.ellipsis,
+                style: PreviewText.cardMeta,
+              ),
+            ],
             // ②-track 双轨三时刻展示（出行态 / 回忆态，或已存在真实记录时渲染；无 border、不用 ' · '）
             if (dualTrackView != null && (isLiveMode || isMemoryMode || dualTrackView!.hasActual)) ...[
               const SizedBox(height: 5),
@@ -358,38 +364,72 @@ class LocationCard extends StatelessWidget {
                 ),
               ),
             ],
-            const SizedBox(height: 6),
-            // ④ 操作区（出行态额外提供手动辅助打卡；日初/终点镜像节点仅保留导航，防误删或重复记账）
-            Wrap(
-              spacing: 8,
-              runSpacing: 4,
-              children: loc.isBoundaryMirror
-                  ? [
-                      _action(OtaDeepLink.buttonText(OtaDeepLink.purposeOf(loc)), onOta),
-                      if (isLiveMode && onRecordArrival != null)
-                        _action(loc.actualArrivalTime == null ? '记录出发' : '改出发时间', onRecordArrival!, color: const Color(0xFF5B58D6)),
-                    ]
-                  : [
-                      if (isLiveMode && onRecordArrival != null)
-                        _action(loc.actualArrivalTime == null ? '📍 记到达' : '改到达', onRecordArrival!, color: const Color(0xFF5B58D6)),
-                      if (isLiveMode && onRecordLeave != null)
-                        _action(loc.actualLeaveTime == null ? '🚪 记离开' : '改离开', onRecordLeave!, color: const Color(0xFF1B8F5E)),
-                      _action(OtaDeepLink.buttonText(OtaDeepLink.purposeOf(loc)), onOta),
-                      _action('调整停留', onEditStay),
-                      // 补录入口**不受 showPrice 限制**：酒店/景点无参考价源，
-                      // 恰恰是最需要用户自己填的两类（见 `onManualCost` 注释）。
-                      if (onManualCost != null)
-                        _action(
-                          loc.manualCost == null
-                              ? PreviewStrings.manualCostAdd
-                              : PreviewStrings.manualCostEdit,
-                          onManualCost!,
-                        ),
-                      if (onSwitchHotel != null) _action('换一家', onSwitchHotel!),
-                      if (onEditExperience != null) _action('经验贴士', onEditExperience!),
-                      _action('移除', onRemove, color: PreviewColors.sub),
-                    ],
-            ),
+            // ④ 操作区（concise 模式下仅保留核心按钮，其余收进点击卡片的底部抽屉，彻底告别满屏小字）
+            if (concise) ...[
+              if ((isLiveMode && (onRecordArrival != null || onRecordLeave != null)) ||
+                  (!loc.isBoundaryMirror && onSwitchHotel != null)) ...[
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 10,
+                  runSpacing: 6,
+                  children: [
+                    if (isLiveMode && onRecordArrival != null)
+                      _pillAction(
+                        loc.actualArrivalTime == null ? (loc.isBoundaryMirror ? '记出发' : '记到达') : '改到达',
+                        onRecordArrival!,
+                        bg: const Color(0xFFEEF0FF),
+                        fg: const Color(0xFF5B58D6),
+                      ),
+                    if (isLiveMode && !loc.isBoundaryMirror && onRecordLeave != null)
+                      _pillAction(
+                        loc.actualLeaveTime == null ? '记离开' : '改离开',
+                        onRecordLeave!,
+                        bg: const Color(0xFFEAF9F2),
+                        fg: const Color(0xFF1B8F5E),
+                      ),
+                    if (!loc.isBoundaryMirror && onSwitchHotel != null)
+                      _pillAction(
+                        '换一家',
+                        onSwitchHotel!,
+                        bg: const Color(0xFFF3F4F8),
+                        fg: PreviewColors.ink,
+                      ),
+                  ],
+                ),
+              ],
+            ] else ...[
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 8,
+                runSpacing: 4,
+                children: loc.isBoundaryMirror
+                    ? [
+                        _action(OtaDeepLink.buttonText(OtaDeepLink.purposeOf(loc)), onOta),
+                        if (isLiveMode && onRecordArrival != null)
+                          _action(loc.actualArrivalTime == null ? '记录出发' : '改出发时间', onRecordArrival!, color: const Color(0xFF5B58D6)),
+                      ]
+                    : [
+                        if (isLiveMode && onRecordArrival != null)
+                          _action(loc.actualArrivalTime == null ? '📍 记到达' : '改到达', onRecordArrival!, color: const Color(0xFF5B58D6)),
+                        if (isLiveMode && onRecordLeave != null)
+                          _action(loc.actualLeaveTime == null ? '🚪 记离开' : '改离开', onRecordLeave!, color: const Color(0xFF1B8F5E)),
+                        _action(OtaDeepLink.buttonText(OtaDeepLink.purposeOf(loc)), onOta),
+                        _action('调整停留', onEditStay),
+                        // 补录入口**不受 showPrice 限制**：酒店/景点无参考价源，
+                        // 恰恰是最需要用户自己填的两类（见 `onManualCost` 注释）。
+                        if (onManualCost != null)
+                          _action(
+                            loc.manualCost == null
+                                ? PreviewStrings.manualCostAdd
+                                : PreviewStrings.manualCostEdit,
+                            onManualCost!,
+                          ),
+                        if (onSwitchHotel != null) _action('换一家', onSwitchHotel!),
+                        if (onEditExperience != null) _action('经验贴士', onEditExperience!),
+                        _action('移除', onRemove, color: PreviewColors.sub),
+                      ],
+              ),
+            ],
           ],
         ),
       ),
@@ -473,6 +513,41 @@ class LocationCard extends StatelessWidget {
         ),
       ),
     );
+  }
+
+  Widget _pillAction(String text, VoidCallback onTap, {required Color bg, required Color fg}) {
+    return GestureDetector(
+      onTap: onTap,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: bg,
+          borderRadius: BorderRadius.circular(999),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+          child: Text(
+            text,
+            style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: fg),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// concise 模式单行核心副行（停留 · 营业），零重复、零废话
+  static String _conciseMetaText(Location loc) {
+    final bits = <String>[];
+    final stay = loc.stayMinutes;
+    if (stay != null && stay > 0 && !loc.isBoundaryMirror) {
+      bits.add('玩 ${_dur(stay)}');
+    }
+    if (loc.openTime != null && loc.closeTime != null) {
+      bits.add('${loc.openTime}–${loc.closeTime}');
+    }
+    if (loc.stayNote != null && loc.stayNote!.trim().isNotEmpty) {
+      bits.add(loc.stayNote!.trim());
+    }
+    return bits.join(' · ');
   }
 
   Widget _action(String text, VoidCallback onTap, {Color? color}) {

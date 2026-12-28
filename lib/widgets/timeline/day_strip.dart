@@ -2,7 +2,6 @@ import 'package:flutter/material.dart';
 
 import '../../models/trip_models.dart';
 import '../../theme/preview_theme.dart';
-import '../../utils/cost_aggregator.dart';
 
 /// 日期条（常驻）：N ≤ 7 等分；N > 7 横滚（格宽 44dp）+ 选中格自动居中
 ///
@@ -34,7 +33,7 @@ class DayStrip extends StatelessWidget {
   });
 
   static const double cellWidth = 44;
-  static const double cellHeight = 52;
+  static const double cellHeight = 58;
 
   @override
   Widget build(BuildContext context) {
@@ -61,16 +60,16 @@ class DayStrip extends StatelessWidget {
   Widget _cell(int i) {
     final selected = i == activeIndex;
     final d = days[i];
-    final cost = i < costTexts.length ? costTexts[i] : CostAggregator.lowerBoundText(0);
     final home = i < hasHome.length ? hasHome[i] : false;
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTap: () => onTap(i),
-      child: Container(
-        margin: const EdgeInsets.symmetric(horizontal: 2, vertical: 2),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 180),
+        margin: const EdgeInsets.symmetric(horizontal: 3, vertical: 2),
         decoration: BoxDecoration(
-          color: selected ? PreviewColors.teal : Colors.transparent,
-          borderRadius: BorderRadius.circular(8),
+          color: selected ? Colors.white : Colors.white.withValues(alpha: 0.12),
+          borderRadius: BorderRadius.circular(12),
         ),
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
@@ -80,24 +79,26 @@ class DayStrip extends StatelessWidget {
               mainAxisSize: MainAxisSize.min,
               children: [
                 Text(
-                  '${d.dayNumber}',
+                  'D${d.dayNumber}',
                   style: PreviewText.dayNum.copyWith(
-                    color: selected ? Colors.white : PreviewColors.ink,
+                    fontSize: 16.5,
+                    color: selected ? PreviewColors.navy : Colors.white,
                   ),
                 ),
                 if (home) ...[
                   const SizedBox(width: 2),
-                  const Text('🏠', style: TextStyle(fontSize: 9)),
+                  const Text('🏠', style: TextStyle(fontSize: 10)),
                 ],
               ],
             ),
             const SizedBox(height: 1),
             Text(
-              cost,
+              '${d.date.month}/${d.date.day}',
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: PreviewText.dayNumSub.copyWith(
-                color: selected ? Colors.white.withValues(alpha: 0.9) : PreviewColors.sub,
+                fontSize: 11.5,
+                color: selected ? PreviewColors.navy.withValues(alpha: 0.85) : Colors.white.withValues(alpha: 0.8),
               ),
             ),
           ],

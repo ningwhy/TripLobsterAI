@@ -64,6 +64,7 @@ class _AiPlanPageState extends State<AiPlanPage> {
   final Set<int> _restoredSuggestionIndices = {};
 
   bool _generating = false;
+  int _step = 0; // 3 步极简引导：0=去哪 1=怎么去 2=偏好
   int _pipelineStageIndex = 0;
   Timer? _pipelineTimer;
   Map<String, dynamic>? _result;
@@ -850,12 +851,12 @@ class _AiPlanPageState extends State<AiPlanPage> {
     return InputDecoration(
       labelText: label,
       hintText: hint,
-      labelStyle: const TextStyle(fontSize: 12.5, color: OctopusColors.sub),
-      hintStyle: const TextStyle(fontSize: 12.5, color: OctopusColors.dim),
-      prefixIcon: icon != null ? Icon(icon, size: 18, color: OctopusColors.primary) : null,
+      labelStyle: const TextStyle(fontSize: 14, color: OctopusColors.sub),
+      hintStyle: const TextStyle(fontSize: 14, color: OctopusColors.dim),
+      prefixIcon: icon != null ? Icon(icon, size: 20, color: OctopusColors.primary) : null,
       filled: true,
       fillColor: OctopusColors.cardPlain,
-      contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
+      contentPadding: const EdgeInsets.symmetric(horizontal: 15, vertical: 15),
       border: OutlineInputBorder(
         borderRadius: BorderRadius.circular(14),
         borderSide: const BorderSide(color: OctopusColors.cardLine),
@@ -866,7 +867,7 @@ class _AiPlanPageState extends State<AiPlanPage> {
       ),
       focusedBorder: OutlineInputBorder(
         borderRadius: BorderRadius.circular(14),
-        borderSide: const BorderSide(color: OctopusColors.primary, width: 1.5),
+        borderSide: const BorderSide(color: OctopusColors.primary, width: 1.6),
       ),
     );
   }
@@ -885,10 +886,10 @@ class _AiPlanPageState extends State<AiPlanPage> {
               onTap: () => onSelect(options[i].value),
               child: AnimatedContainer(
                 duration: const Duration(milliseconds: 160),
-                padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 6),
+                padding: const EdgeInsets.symmetric(vertical: 13, horizontal: 6),
                 decoration: BoxDecoration(
                   color: selected == options[i].value ? OctopusColors.primary : OctopusColors.cardPlain,
-                  borderRadius: BorderRadius.circular(12),
+                  borderRadius: BorderRadius.circular(14),
                   border: Border.all(
                     color: selected == options[i].value ? OctopusColors.primary : OctopusColors.cardLine,
                   ),
@@ -908,10 +909,10 @@ class _AiPlanPageState extends State<AiPlanPage> {
                     if (options[i].icon != null) ...[
                       Icon(
                         options[i].icon,
-                        size: 15,
+                        size: 16,
                         color: selected == options[i].value ? Colors.white : OctopusColors.sub,
                       ),
-                      const SizedBox(width: 4),
+                      const SizedBox(width: 5),
                     ],
                     Flexible(
                       child: Text(
@@ -919,7 +920,7 @@ class _AiPlanPageState extends State<AiPlanPage> {
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
-                          fontSize: 12.5,
+                          fontSize: 14,
                           fontWeight: FontWeight.w700,
                           color: selected == options[i].value ? Colors.white : OctopusColors.ink,
                         ),
@@ -936,452 +937,461 @@ class _AiPlanPageState extends State<AiPlanPage> {
   }
 
   Widget _buildFormView() {
+    const stepTitles = ['想去哪儿？', '怎么出行？', '节奏与偏好'];
     return Column(
       children: [
-        Expanded(
-          child: ListView(
-            padding: const EdgeInsets.fromLTRB(16, 14, 16, 20),
+        // 极简 3 步进度指示条
+        Container(
+          color: Colors.white,
+          padding: const EdgeInsets.fromLTRB(20, 14, 20, 12),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              // 顶部模式切换胶囊（章鱼紫）
-              Container(
-                padding: const EdgeInsets.all(4),
-                decoration: BoxDecoration(
-                  color: Colors.white,
-                  borderRadius: BorderRadius.circular(16),
-                  border: Border.all(color: OctopusColors.cardLine),
-                  boxShadow: AppColors.cardShadow,
-                ),
-                child: Row(
-                  children: [
-                    _modeTab(
-                      selected: !_isCorridorMode,
-                      icon: Icons.location_city_rounded,
-                      label: '单城深度游',
-                      onTap: () => setState(() => _isCorridorMode = false),
-                    ),
-                    _modeTab(
-                      selected: _isCorridorMode,
-                      icon: Icons.alt_route_rounded,
-                      label: '多城走廊 / 环线',
-                      onTap: () => setState(() {
-                        _isCorridorMode = true;
-                        if (_days < 5) _days = 5;
-                        if (_tripMode == TripMode.pureTransit) {
-                          _tripMode = TripMode.pureDrive;
-                        }
-                      }),
+              Row(
+                children: [
+                  for (var i = 0; i < 3; i++) ...[
+                    if (i > 0) const SizedBox(width: 6),
+                    Expanded(
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 220),
+                        height: 4.5,
+                        decoration: BoxDecoration(
+                          color: i <= _step ? OctopusColors.primary : OctopusColors.cardLine,
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                      ),
                     ),
                   ],
-                ),
+                ],
               ),
               const SizedBox(height: 12),
-
-              // 粘贴攻略导入提示卡
-              InkWell(
-                onTap: _openImportNotesSheet,
-                borderRadius: BorderRadius.circular(16),
-                child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-                  decoration: BoxDecoration(
-                    gradient: const LinearGradient(
-                      colors: [Color(0xFFEEF0FF), Color(0xFFF6F4FF)],
-                    ),
-                    borderRadius: BorderRadius.circular(16),
-                    border: Border.all(color: const Color(0xFFDED9FB)),
+              Row(
+                children: [
+                  Text(
+                    stepTitles[_step],
+                    style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w800, color: OctopusColors.ink),
                   ),
-                  child: const Row(
-                    children: [
-                      Text('🐙', style: TextStyle(fontSize: 22)),
-                      SizedBox(width: 10),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              '有小红书/知乎攻略？粘贴一键自动填表',
-                              style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: OctopusColors.primaryInk),
-                            ),
-                            SizedBox(height: 2),
-                            Text(
-                              '自动提取城市、必去点与避坑贴士，生成可执行日程',
-                              style: TextStyle(fontSize: 11, color: OctopusColors.sub),
-                            ),
-                          ],
-                        ),
-                      ),
-                      Icon(Icons.chevron_right_rounded, color: OctopusColors.primary),
-                    ],
+                  const Spacer(),
+                  Text(
+                    '${_step + 1} / 3',
+                    style: CraftTypography.tabular(fontSize: 13.5, color: OctopusColors.sub),
                   ),
-                ),
+                ],
               ),
-
-              if (_importedExperienceNotes.isNotEmpty) ...[
-                const SizedBox(height: 10),
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFFFFF4EA),
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: const Color(0xFFFFDFC2)),
-                  ),
-                  child: Row(
-                    children: [
-                      const Icon(Icons.tips_and_updates_rounded, size: 16, color: OctopusColors.cardOrange),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          '已携带 ${_importedExperienceNotes.length} 条攻略避坑经验，生成后将自动挂载',
-                          style: const TextStyle(fontSize: 11.5, color: Color(0xFF9A5B00), fontWeight: FontWeight.w600),
-                        ),
-                      ),
-                      GestureDetector(
-                        onTap: () => setState(() => _importedExperienceNotes = []),
-                        child: const Icon(Icons.close_rounded, size: 16, color: Color(0xFF9A5B00)),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-              const SizedBox(height: 14),
-
-              // 卡片 1：出发地、目的地与日期
-              _sectionCard(
-                title: _isCorridorMode ? '出发地与多城路线' : '出发地与目的地',
-                icon: Icons.flight_takeoff_rounded,
-                trailing: !_isCorridorMode ? _homeQuickChip() : null,
-                child: Column(
-                  children: [
-                    if (!_isCorridorMode) ...[
-                      Row(
-                        children: [
-                          Expanded(
-                            child: TextField(
-                              controller: _originController,
-                              decoration: _softInput('出发城市', hint: '如：北京', icon: Icons.trip_origin_rounded),
-                            ),
-                          ),
-                          Padding(
-                            padding: const EdgeInsets.symmetric(horizontal: 6),
-                            child: Container(
-                              width: 30,
-                              height: 30,
-                              decoration: const BoxDecoration(
-                                color: OctopusColors.primarySoft,
-                                shape: BoxShape.circle,
-                              ),
-                              child: const Icon(Icons.arrow_forward_rounded, size: 16, color: OctopusColors.primary),
-                            ),
-                          ),
-                          Expanded(
-                            child: TextField(
-                              controller: _cityController,
-                              decoration: _softInput('目的地', hint: '如：上海', icon: Icons.place_rounded),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ] else ...[
-                      _buildCorridorCitiesFields(),
-                    ],
-                    const SizedBox(height: 12),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: _tapTile(
-                            icon: Icons.calendar_month_rounded,
-                            label: '出发日期',
-                            value: DateFormat('M月d日').format(_startDate),
-                            onTap: _pickDate,
-                          ),
-                        ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: _tapTile(
-                            icon: Icons.schedule_rounded,
-                            label: '游玩天数',
-                            value: '$_days 天',
-                            onTap: _pickDays,
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 10),
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-                      decoration: BoxDecoration(
-                        color: OctopusColors.cardPlain,
-                        borderRadius: BorderRadius.circular(12),
-                        border: Border.all(color: OctopusColors.cardLine),
-                      ),
-                      child: SwitchListTile.adaptive(
-                        contentPadding: EdgeInsets.zero,
-                        dense: true,
-                        value: _roundTrip,
-                        activeTrackColor: OctopusColors.primary,
-                        title: const Text(
-                          '自动安排返程（往返行程）',
-                          style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: OctopusColors.ink),
-                        ),
-                        subtitle: const Text(
-                          '最后一天预留返程时间并自动生成回程航班/车次',
-                          style: TextStyle(fontSize: 11, color: OctopusColors.sub),
-                        ),
-                        onChanged: (v) => setState(() => _roundTrip = v),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-
-              // 卡片 2：出行方式与节奏
-              _sectionCard(
-                title: '出行方式与游玩节奏',
-                icon: Icons.directions_transit_rounded,
-                iconColor: OctopusColors.cardOrange,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Text('行程模式', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: OctopusColors.sub)),
-                    const SizedBox(height: 8),
-                    _pillGroup<TripMode>(
-                      selected: _tripMode,
-                      onSelect: (v) => setState(() => _tripMode = v),
-                      options: const [
-                        (value: TripMode.pureTransit, label: '公共交通', icon: Icons.directions_transit_rounded),
-                        (value: TripMode.pureDrive, label: '纯自驾', icon: Icons.directions_car_rounded),
-                        (value: TripMode.transitPlusRental, label: '落地租车', icon: Icons.car_rental_rounded),
-                      ],
-                    ),
-                    if (_tripMode != TripMode.pureDrive) ...[
-                      const SizedBox(height: 14),
-                      const Text('往返跨城交通', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: OctopusColors.sub)),
-                      const SizedBox(height: 8),
-                      _pillGroup<String>(
-                        selected: _intercityVehicle,
-                        onSelect: (v) => setState(() => _intercityVehicle = v),
-                        options: const [
-                          (value: 'flight', label: '✈️ 飞机', icon: null),
-                          (value: 'highSpeedTrain', label: '🚄 高铁', icon: null),
-                          (value: 'bus', label: '🚌 大巴', icon: null),
-                          (value: 'ship', label: '⛴️ 轮船', icon: null),
-                        ],
-                      ),
-                    ],
-                    if (_isCorridorMode && (_tripMode == TripMode.pureDrive || _tripMode == TripMode.transitPlusRental)) ...[
-                      const SizedBox(height: 10),
-                      SwitchListTile.adaptive(
-                        contentPadding: EdgeInsets.zero,
-                        dense: true,
-                        value: _ev,
-                        activeTrackColor: OctopusColors.primary,
-                        title: const Text('新能源电车补能规划', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700)),
-                        subtitle: const Text('每 250km 自动规划充电站并预留 40 分钟补能', style: TextStyle(fontSize: 11, color: OctopusColors.sub)),
-                        onChanged: (v) => setState(() => _ev = v),
-                      ),
-                    ],
-                    const SizedBox(height: 14),
-                    const Text('游玩节奏', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: OctopusColors.sub)),
-                    const SizedBox(height: 8),
-                    _pillGroup<String>(
-                      selected: _pace,
-                      onSelect: (v) => setState(() => _pace = v),
-                      options: const [
-                        (value: 'relaxed', label: '轻松慢游', icon: Icons.self_improvement_rounded),
-                        (value: 'normal', label: '标准舒适', icon: Icons.balance_rounded),
-                        (value: 'packed', label: '特种兵', icon: Icons.local_fire_department_rounded),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
-
-              // 卡片 3：兴趣偏好、必去景点与需求描述
-              _sectionCard(
-                title: '兴趣偏好与个性化需求',
-                icon: Icons.auto_awesome_rounded,
-                iconColor: OctopusColors.cardRed,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: _interests.map((i) {
-                        final selected = _selectedInterests.contains(i['key']);
-                        return GestureDetector(
-                          onTap: () => setState(() {
-                            if (selected) {
-                              _selectedInterests.remove(i['key']!);
-                            } else {
-                              _selectedInterests.add(i['key']!);
-                            }
-                          }),
-                          child: AnimatedContainer(
-                            duration: const Duration(milliseconds: 140),
-                            padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 8),
-                            decoration: BoxDecoration(
-                              color: selected ? OctopusColors.primarySoft : OctopusColors.cardPlain,
-                              borderRadius: BorderRadius.circular(999),
-                              border: Border.all(
-                                color: selected ? OctopusColors.primary : OctopusColors.cardLine,
-                              ),
-                            ),
-                            child: Text(
-                              i['label']!,
-                              style: TextStyle(
-                                fontSize: 12.5,
-                                fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-                                color: selected ? OctopusColors.primaryInk : OctopusColors.ink,
-                              ),
-                            ),
-                          ),
-                        );
-                      }).toList(),
-                    ),
-                    const SizedBox(height: 14),
-                    TextField(
-                      controller: _mustController,
-                      decoration: _softInput(
-                        '必去景点（可选，逗号分隔）',
-                        hint: '如：上海迪士尼、外滩、灵隐寺',
-                        icon: Icons.push_pin_rounded,
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    TextField(
-                      controller: _descController,
-                      maxLines: 3,
-                      maxLength: 120,
-                      decoration: _softInput(
-                        '补充需求（AI 会据此调整行程与酒店）',
-                        hint: '如：2大2小，迪士尼游玩并过夜，其他时间看着安排',
-                        icon: Icons.edit_note_rounded,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-
-              // 卡片 4：出行人数与住宿偏好
-              _sectionCard(
-                title: '同行人数与住宿预算',
-                icon: Icons.hotel_rounded,
-                iconColor: OctopusColors.cardGreen,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Expanded(child: _stepper('大人', _adults, (v) => setState(() => _adults = v), min: 1)),
-                        const SizedBox(width: 8),
-                        Expanded(child: _stepper('小孩', _children, (v) => setState(() => _children = v), min: 0)),
-                        const SizedBox(width: 8),
-                        Expanded(child: _stepper('房间', _rooms, (v) => setState(() => _rooms = v), min: 1)),
-                      ],
-                    ),
-                    const SizedBox(height: 12),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: [
-                        for (final rt in RoomType.values)
-                          GestureDetector(
-                            onTap: () => setState(() => _roomType = _roomType == rt ? null : rt),
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-                              decoration: BoxDecoration(
-                                color: _roomType == rt ? OctopusColors.primarySoft : OctopusColors.cardPlain,
-                                borderRadius: BorderRadius.circular(999),
-                                border: Border.all(
-                                  color: _roomType == rt ? OctopusColors.primary : OctopusColors.cardLine,
-                                ),
-                              ),
-                              child: Text(
-                                rt.label,
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  fontWeight: _roomType == rt ? FontWeight.w700 : FontWeight.w500,
-                                  color: _roomType == rt ? OctopusColors.primaryInk : OctopusColors.ink,
-                                ),
-                              ),
-                            ),
-                          ),
-                      ],
-                    ),
-                    const SizedBox(height: 14),
-                    const Text('酒店预算档位', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: OctopusColors.sub)),
-                    const SizedBox(height: 8),
-                    _pillGroup<String>(
-                      selected: _budget,
-                      onSelect: (v) => setState(() => _budget = v),
-                      options: const [
-                        (value: 'economy', label: '经济 <¥200', icon: null),
-                        (value: 'comfort', label: '舒适 ¥200-500', icon: null),
-                        (value: 'luxury', label: '高档 >¥500', icon: null),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
-
-              if (_error != null) ...[
-                Container(
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFFFFEFF1),
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: const Color(0xFFFFC5CC)),
-                  ),
-                  child: Text(_error!, style: const TextStyle(color: Color(0xFFD63B4D), fontSize: 13)),
-                ),
-                const SizedBox(height: 12),
-              ],
             ],
           ),
         ),
 
-        // 底部吸底生成按钮（章鱼紫渐变胶囊）
+        Expanded(
+          child: AnimatedSwitcher(
+            duration: const Duration(milliseconds: 220),
+            child: ListView(
+              key: ValueKey(_step),
+              padding: const EdgeInsets.fromLTRB(16, 16, 16, 20),
+              children: [
+                if (_step == 0) _buildStepDestination(),
+                if (_step == 1) _buildStepTransport(),
+                if (_step == 2) _buildStepPreferences(),
+                if (_error != null) ...[
+                  const SizedBox(height: 12),
+                  Container(
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFFFEFF1),
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(color: const Color(0xFFFFC5CC)),
+                    ),
+                    child: Text(_error!, style: const TextStyle(color: Color(0xFFD63B4D), fontSize: 14, fontWeight: FontWeight.w600)),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+
+        // 底部双栏简洁导航
         Container(
-          padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
           decoration: const BoxDecoration(
             color: Colors.white,
             border: Border(top: BorderSide(color: OctopusColors.cardLine)),
           ),
           child: SafeArea(
             top: false,
-            child: SizedBox(
-              width: double.infinity,
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  gradient: const LinearGradient(
-                    colors: [OctopusColors.primary, OctopusColors.primaryDeep],
-                  ),
-                  borderRadius: BorderRadius.circular(999),
-                  boxShadow: [
-                    BoxShadow(
-                      color: OctopusColors.primary.withValues(alpha: 0.34),
-                      blurRadius: 12,
-                      offset: const Offset(0, 4),
+            child: Row(
+              children: [
+                if (_step > 0) ...[
+                  OutlinedButton(
+                    onPressed: () => setState(() {
+                      _error = null;
+                      _step--;
+                    }),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: OctopusColors.ink,
+                      side: const BorderSide(color: OctopusColors.cardLine, width: 1.4),
+                      padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 15),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(999)),
                     ),
+                    child: const Text('上一步', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700)),
+                  ),
+                  const SizedBox(width: 12),
+                ],
+                Expanded(
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      gradient: const LinearGradient(
+                        colors: [OctopusColors.primary, OctopusColors.primaryDeep],
+                      ),
+                      borderRadius: BorderRadius.circular(999),
+                      boxShadow: [
+                        BoxShadow(
+                          color: OctopusColors.primary.withValues(alpha: 0.3),
+                          blurRadius: 12,
+                          offset: const Offset(0, 4),
+                        ),
+                      ],
+                    ),
+                    child: ElevatedButton(
+                      onPressed: () {
+                        if (_step == 0 && !_isCorridorMode && _cityController.text.trim().isEmpty) {
+                          setState(() => _error = '请填写目的地城市');
+                          return;
+                        }
+                        if (_step < 2) {
+                          CraftSfx.play(CraftSoundCue.toggle);
+                          setState(() {
+                            _error = null;
+                            _step++;
+                          });
+                        } else {
+                          _generate();
+                        }
+                      },
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: Colors.transparent,
+                        shadowColor: Colors.transparent,
+                        foregroundColor: Colors.white,
+                        padding: const EdgeInsets.symmetric(vertical: 15),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(999)),
+                      ),
+                      child: Text(
+                        _step < 2 ? '下一步' : '生成行程',
+                        style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildStepDestination() {
+    return Column(
+      children: [
+        Container(
+          padding: const EdgeInsets.all(4),
+          decoration: BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: OctopusColors.cardLine),
+          ),
+          child: Row(
+            children: [
+              _modeTab(
+                selected: !_isCorridorMode,
+                icon: Icons.location_city_rounded,
+                label: '单城',
+                onTap: () => setState(() => _isCorridorMode = false),
+              ),
+              _modeTab(
+                selected: _isCorridorMode,
+                icon: Icons.alt_route_rounded,
+                label: '多城环线',
+                onTap: () => setState(() {
+                  _isCorridorMode = true;
+                  if (_days < 5) _days = 5;
+                  if (_tripMode == TripMode.pureTransit) _tripMode = TripMode.pureDrive;
+                }),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 16),
+        if (_importedExperienceNotes.isNotEmpty) ...[
+          Container(
+            margin: const EdgeInsets.only(bottom: 14),
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+            decoration: BoxDecoration(
+              color: const Color(0xFFFFF4EA),
+              borderRadius: BorderRadius.circular(14),
+            ),
+            child: Row(
+              children: [
+                const Icon(Icons.tips_and_updates_rounded, size: 18, color: OctopusColors.cardOrange),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    '已导入 ${_importedExperienceNotes.length} 条攻略笔记',
+                    style: const TextStyle(fontSize: 13.5, color: Color(0xFF9A5B00), fontWeight: FontWeight.w600),
+                  ),
+                ),
+                GestureDetector(
+                  onTap: () => setState(() => _importedExperienceNotes = []),
+                  child: const Icon(Icons.close_rounded, size: 18, color: Color(0xFF9A5B00)),
+                ),
+              ],
+            ),
+          ),
+        ],
+        _sectionCard(
+          title: '城市与日期',
+          icon: Icons.flight_takeoff_rounded,
+          trailing: !_isCorridorMode ? _homeQuickChip() : null,
+          child: Column(
+            children: [
+              if (!_isCorridorMode) ...[
+                TextField(
+                  controller: _originController,
+                  style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+                  decoration: _softInput('出发地', hint: '北京', icon: Icons.trip_origin_rounded),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: _cityController,
+                  style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+                  decoration: _softInput('目的地', hint: '上海', icon: Icons.place_rounded),
+                ),
+              ] else
+                _buildCorridorCitiesFields(),
+              const SizedBox(height: 14),
+              Row(
+                children: [
+                  Expanded(
+                    child: _tapTile(
+                      icon: Icons.calendar_month_rounded,
+                      label: '出发',
+                      value: DateFormat('M月d日').format(_startDate),
+                      onTap: _pickDate,
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: _tapTile(
+                      icon: Icons.schedule_rounded,
+                      label: '天数',
+                      value: '$_days 天',
+                      onTap: _pickDays,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              SwitchListTile.adaptive(
+                contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+                value: _roundTrip,
+                activeTrackColor: OctopusColors.primary,
+                title: const Text(
+                  '自动安排返程',
+                  style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: OctopusColors.ink),
+                ),
+                onChanged: (v) => setState(() => _roundTrip = v),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildStepTransport() {
+    return Column(
+      children: [
+        _sectionCard(
+          title: '出行方式',
+          icon: Icons.directions_transit_rounded,
+          iconColor: OctopusColors.cardOrange,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              _pillGroup<TripMode>(
+                selected: _tripMode,
+                onSelect: (v) => setState(() => _tripMode = v),
+                options: const [
+                  (value: TripMode.pureTransit, label: '公共交通', icon: null),
+                  (value: TripMode.pureDrive, label: '纯自驾', icon: null),
+                  (value: TripMode.transitPlusRental, label: '落地租车', icon: null),
+                ],
+              ),
+              if (_tripMode != TripMode.pureDrive) ...[
+                const SizedBox(height: 18),
+                const Text('往返工具', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: OctopusColors.sub)),
+                const SizedBox(height: 10),
+                _pillGroup<String>(
+                  selected: _intercityVehicle,
+                  onSelect: (v) => setState(() => _intercityVehicle = v),
+                  options: const [
+                    (value: 'flight', label: '✈️ 飞机', icon: null),
+                    (value: 'highSpeedTrain', label: '🚄 高铁', icon: null),
+                    (value: 'bus', label: '🚌 大巴', icon: null),
+                    (value: 'ship', label: '⛴️ 船', icon: null),
                   ],
                 ),
-                child: ElevatedButton.icon(
-                  onPressed: _generate,
-                  icon: const Icon(Icons.auto_awesome_rounded, size: 18),
-                  label: Text(
-                    _isCorridorMode ? '一键生成多城走廊行程' : '一键生成完整往返行程',
-                    style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w800),
-                  ),
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: Colors.transparent,
-                    shadowColor: Colors.transparent,
-                    foregroundColor: Colors.white,
-                    padding: const EdgeInsets.symmetric(vertical: 15),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(999)),
-                  ),
+              ],
+              if (_isCorridorMode && (_tripMode == TripMode.pureDrive || _tripMode == TripMode.transitPlusRental)) ...[
+                const SizedBox(height: 12),
+                SwitchListTile.adaptive(
+                  contentPadding: EdgeInsets.zero,
+                  value: _ev,
+                  activeTrackColor: OctopusColors.primary,
+                  title: const Text('电车自动规划充电', style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w700)),
+                  onChanged: (v) => setState(() => _ev = v),
                 ),
+              ],
+            ],
+          ),
+        ),
+        _sectionCard(
+          title: '同行与住宿',
+          icon: Icons.people_rounded,
+          iconColor: OctopusColors.cardGreen,
+          child: Column(
+            children: [
+              Row(
+                children: [
+                  Expanded(child: _stepper('大人', _adults, (v) => setState(() => _adults = v), min: 1)),
+                  const SizedBox(width: 10),
+                  Expanded(child: _stepper('小孩', _children, (v) => setState(() => _children = v), min: 0)),
+                  const SizedBox(width: 10),
+                  Expanded(child: _stepper('房间', _rooms, (v) => setState(() => _rooms = v), min: 1)),
+                ],
               ),
-            ),
+              const SizedBox(height: 14),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  for (final rt in RoomType.values)
+                    GestureDetector(
+                      onTap: () => setState(() => _roomType = _roomType == rt ? null : rt),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 9),
+                        decoration: BoxDecoration(
+                          color: _roomType == rt ? OctopusColors.primarySoft : OctopusColors.cardPlain,
+                          borderRadius: BorderRadius.circular(999),
+                          border: Border.all(
+                            color: _roomType == rt ? OctopusColors.primary : OctopusColors.cardLine,
+                          ),
+                        ),
+                        child: Text(
+                          rt.label,
+                          style: TextStyle(
+                            fontSize: 14,
+                            fontWeight: _roomType == rt ? FontWeight.w700 : FontWeight.w500,
+                            color: _roomType == rt ? OctopusColors.primaryInk : OctopusColors.ink,
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildStepPreferences() {
+    return Column(
+      children: [
+        _sectionCard(
+          title: '节奏与档位',
+          icon: Icons.tune_rounded,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              _pillGroup<String>(
+                selected: _pace,
+                onSelect: (v) => setState(() => _pace = v),
+                options: const [
+                  (value: 'relaxed', label: '轻松', icon: null),
+                  (value: 'normal', label: '标准', icon: null),
+                  (value: 'packed', label: '特种兵', icon: null),
+                ],
+              ),
+              const SizedBox(height: 14),
+              _pillGroup<String>(
+                selected: _budget,
+                onSelect: (v) => setState(() => _budget = v),
+                options: const [
+                  (value: 'economy', label: '经济', icon: null),
+                  (value: 'comfort', label: '舒适', icon: null),
+                  (value: 'luxury', label: '高档', icon: null),
+                ],
+              ),
+            ],
+          ),
+        ),
+        _sectionCard(
+          title: '想去什么地方',
+          icon: Icons.auto_awesome_rounded,
+          iconColor: OctopusColors.cardRed,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Wrap(
+                spacing: 8,
+                runSpacing: 9,
+                children: _interests.map((i) {
+                  final selected = _selectedInterests.contains(i['key']);
+                  return GestureDetector(
+                    onTap: () => setState(() {
+                      if (selected) {
+                        _selectedInterests.remove(i['key']!);
+                      } else {
+                        _selectedInterests.add(i['key']!);
+                      }
+                    }),
+                    child: AnimatedContainer(
+                      duration: const Duration(milliseconds: 140),
+                      padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 10),
+                      decoration: BoxDecoration(
+                        color: selected ? OctopusColors.primarySoft : OctopusColors.cardPlain,
+                        borderRadius: BorderRadius.circular(999),
+                        border: Border.all(
+                          color: selected ? OctopusColors.primary : OctopusColors.cardLine,
+                        ),
+                      ),
+                      child: Text(
+                        i['label']!,
+                        style: TextStyle(
+                          fontSize: 14,
+                          fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                          color: selected ? OctopusColors.primaryInk : OctopusColors.ink,
+                        ),
+                      ),
+                    ),
+                  );
+                }).toList(),
+              ),
+              const SizedBox(height: 16),
+              TextField(
+                controller: _mustController,
+                style: const TextStyle(fontSize: 15),
+                decoration: _softInput('必去景点（可选）', hint: '迪士尼、外滩', icon: Icons.push_pin_rounded),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: _descController,
+                style: const TextStyle(fontSize: 15),
+                maxLines: 2,
+                decoration: _softInput('补充要求（可选）', hint: '如：迪士尼过夜', icon: Icons.edit_note_rounded),
+              ),
+            ],
           ),
         ),
       ],
@@ -1642,13 +1652,8 @@ class _AiPlanPageState extends State<AiPlanPage> {
                     ),
                     const SizedBox(height: 6),
                     Text(
-                      '${trip['startDate']} 至 ${trip['endDate']} · ${days.length}天 · $_adults大${_children > 0 ? '$_children小' : ''}',
-                      style: TextStyle(fontSize: 12.5, color: Colors.white.withValues(alpha: 0.9)),
-                    ),
-                    const SizedBox(height: 6),
-                    Text(
-                      '采纳后可一键进入票务预订管家、当地天气指南与团队相册，每站均可自由微调。',
-                      style: TextStyle(fontSize: 11.5, color: Colors.white.withValues(alpha: 0.8)),
+                      '${trip['startDate']} · ${days.length}天 · $_adults大${_children > 0 ? '$_children小' : ''}',
+                      style: TextStyle(fontSize: 14, color: Colors.white.withValues(alpha: 0.92), fontWeight: FontWeight.w500),
                     ),
                   ],
                 ),
@@ -1759,7 +1764,6 @@ class _AiPlanPageState extends State<AiPlanPage> {
                         final tr = loc['transport'] is Map ? Map<String, dynamic>.from(loc['transport'] as Map) : null;
                         final isIntercity = tr?['scope'] == 'intercity';
                         final stayNote = loc['stayNote']?.toString() ?? '';
-                        final routeSummary = (tr?['routeSummary'] as String?)?.trim() ?? '';
                         return ListTile(
                           dense: true,
                           leading: Container(
@@ -1794,15 +1798,13 @@ class _AiPlanPageState extends State<AiPlanPage> {
                             ),
                           ),
                           title: Text(
-                            '${loc['name'] ?? ''}${stayNote.isNotEmpty ? ' ($stayNote)' : ''}',
-                            style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: OctopusColors.ink),
+                            '${loc['name'] ?? ''}${stayNote.isNotEmpty ? ' · $stayNote' : ''}',
+                            style: const TextStyle(fontSize: 15.5, fontWeight: FontWeight.w700, color: OctopusColors.ink),
                           ),
                           subtitle: Text(
-                            '${loc['arrivalTime'] ?? ''} → ${loc['leaveTime'] ?? ''}'
-                            '${isIntercity ? ' · 跨城班次 ${tr?['departureTime'] ?? ''}→${tr?['arrivalTime'] ?? ''}' : ''}'
-                            '${routeSummary.isNotEmpty ? '\n↳ $routeSummary' : ''}'
-                            '${routeSummary.isEmpty && loc['city'] != null && (loc['city'] as String).isNotEmpty ? ' · ${loc['city']}' : ''}',
-                            style: const TextStyle(fontSize: 11, color: OctopusColors.sub, height: 1.35),
+                            '${loc['arrivalTime'] ?? ''} – ${loc['leaveTime'] ?? ''}'
+                            '${isIntercity && tr?['departureTime'] != null ? ' · 跨城 ${tr?['departureTime']}→${tr?['arrivalTime']}' : ''}',
+                            style: CraftTypography.tabular(fontSize: 13.5, fontWeight: FontWeight.w500, color: OctopusColors.sub),
                           ),
                         );
                       }).toList(),
@@ -1857,23 +1859,20 @@ class _AiPlanPageState extends State<AiPlanPage> {
               ],
 
               if (warnings.isNotEmpty)
-                Container(
-                  padding: const EdgeInsets.all(14),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFFFFF8EC),
-                    borderRadius: BorderRadius.circular(16),
-                    border: Border.all(color: const Color(0xFFFFE2B5)),
+                SpatialAccordion(
+                  initiallyExpanded: false,
+                  header: Text(
+                    '行程说明（${warnings.length} 条）',
+                    style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14.5, color: OctopusColors.ink),
                   ),
-                  child: Column(
+                  body: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const Text('💡 行程与交通说明', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 13, color: Color(0xFF9A5B00))),
-                      const SizedBox(height: 6),
-                      ...warnings.map((w) => Padding(
-                            padding: const EdgeInsets.symmetric(vertical: 2),
-                            child: Text(w, style: const TextStyle(fontSize: 12, height: 1.45, color: Color(0xFF7A4B00))),
-                          )),
-                    ],
+                    children: warnings
+                        .map((w) => Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 4),
+                              child: Text(w, style: const TextStyle(fontSize: 13.5, height: 1.45, color: OctopusColors.sub)),
+                            ))
+                        .toList(),
                   ),
                 ),
               const SizedBox(height: 8),

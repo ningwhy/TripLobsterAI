@@ -336,11 +336,11 @@ class _CraftShowcasePageState extends State<CraftShowcasePage> {
 
   Widget _sectionHeader(String title) {
     return Padding(
-      padding: const EdgeInsets.only(bottom: 8, left: 2),
+      padding: const EdgeInsets.only(bottom: 10, left: 2),
       child: Text(
         title,
         style: const TextStyle(
-          fontSize: 11.5,
+          fontSize: 14,
           fontWeight: FontWeight.w700,
           color: CraftPalette.inkSub,
           letterSpacing: 0.2,
@@ -372,11 +372,11 @@ class _CraftShowcasePageState extends State<CraftShowcasePage> {
                   children: [
                     Text(
                       cue.label,
-                      style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: CraftPalette.ink),
+                      style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w700, color: CraftPalette.ink),
                     ),
                     Text(
                       cue.spec,
-                      style: CraftTypography.tabular(fontSize: 9.5, fontWeight: FontWeight.w500, color: CraftPalette.inkSub),
+                      style: CraftTypography.tabular(fontSize: 11.5, fontWeight: FontWeight.w500, color: CraftPalette.inkSub),
                     ),
                   ],
                 ),

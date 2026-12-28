@@ -17,7 +17,7 @@ class WeatherBadge extends StatelessWidget {
 
   const WeatherBadge({super.key, required this.weather, this.loading = false});
 
-  static const double height = 22;
+  static const double height = 28;
 
   @override
   Widget build(BuildContext context) {
@@ -27,23 +27,21 @@ class WeatherBadge extends StatelessWidget {
 
     return Container(
       height: height,
-      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
       decoration: BoxDecoration(
-        color: PreviewColors.weatherBg,
-        borderRadius: BorderRadius.circular(6),
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(999),
         border: Border.all(color: PreviewColors.weatherBorder, width: 1),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Text(w.iconEmoji, style: const TextStyle(fontSize: 14)),
-          const SizedBox(width: 4),
-          Text(w.desc, style: PreviewText.weather),
+          Text(w.iconEmoji, style: const TextStyle(fontSize: 15)),
           const SizedBox(width: 4),
           Text(
             '${w.max.round()}°',
             style: const TextStyle(
-              fontSize: 11.5,
+              fontSize: 13,
               fontWeight: FontWeight.w700,
               color: PreviewColors.tempHigh,
             ),
@@ -52,15 +50,11 @@ class WeatherBadge extends StatelessWidget {
           Text(
             '${w.min.round()}°',
             style: const TextStyle(
-              fontSize: 11.5,
+              fontSize: 13,
               fontWeight: FontWeight.w700,
               color: PreviewColors.tempLow,
             ),
           ),
-          if (w.windText != null) ...[
-            const SizedBox(width: 4),
-            Text(w.windText!, style: PreviewText.weatherWind),
-          ],
         ],
       ),
     );

@@ -64,19 +64,19 @@ class PreviewColors {
 class PreviewText {
   PreviewText._();
 
-  static const title = TextStyle(fontSize: 17, fontWeight: FontWeight.w700, color: Colors.white);
-  static const dayNum = TextStyle(fontSize: 20, fontWeight: FontWeight.w700);
-  static const dayNumSub = TextStyle(fontSize: 9.5, fontWeight: FontWeight.w500);
-  static const groupHeader = TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: Color(0xFF4A5A68));
-  static const groupMeta = TextStyle(fontSize: 11.5, fontWeight: FontWeight.w400, color: PreviewColors.chipGray);
-  static const timeCol = TextStyle(fontSize: 11, color: PreviewColors.sub);
-  static const cardName = TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: PreviewColors.ink);
-  static const cardMeta = TextStyle(fontSize: 11.5, color: PreviewColors.sub);
-  static const chip = TextStyle(fontSize: 10.5, color: PreviewColors.chipGray);
-  static const badge = TextStyle(fontSize: 10.5, fontWeight: FontWeight.w600, color: Color(0xFF3D4C5C));
-  static const badgeGray = TextStyle(fontSize: 10.5, fontWeight: FontWeight.w500, color: PreviewColors.chipGray);
-  static const weather = TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: Color(0xFF3D4C5C));
-  static const weatherWind = TextStyle(fontSize: 10.5, fontWeight: FontWeight.w400, color: PreviewColors.windText);
+  static const title = TextStyle(fontSize: 18, fontWeight: FontWeight.w700, color: Colors.white);
+  static const dayNum = TextStyle(fontSize: 20, fontWeight: FontWeight.w800);
+  static const dayNumSub = TextStyle(fontSize: 12, fontWeight: FontWeight.w600);
+  static const groupHeader = TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: Color(0xFF344354));
+  static const groupMeta = TextStyle(fontSize: 13, fontWeight: FontWeight.w500, color: PreviewColors.chipGray);
+  static const timeCol = TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600, color: PreviewColors.sub);
+  static const cardName = TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: PreviewColors.ink);
+  static const cardMeta = TextStyle(fontSize: 13.5, color: PreviewColors.sub);
+  static const chip = TextStyle(fontSize: 12.5, color: PreviewColors.chipGray);
+  static const badge = TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: Color(0xFF3D4C5C));
+  static const badgeGray = TextStyle(fontSize: 12.5, fontWeight: FontWeight.w500, color: PreviewColors.chipGray);
+  static const weather = TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: Color(0xFF3D4C5C));
+  static const weatherWind = TextStyle(fontSize: 12, fontWeight: FontWeight.w400, color: PreviewColors.windText);
   /// 金额数字样式。
   ///
   /// ⚠️ **2026-10-10 修订（外部评审 P0-2）：价格降为次级信息**
@@ -94,9 +94,9 @@ class PreviewText {
   ///
   /// ⚠️ 注意：本样式同时被页尾汇总卡与 `stats.cost` 卡复用，
   /// 三处金额会一起降级——这是**故意**的，三者都不含酒店，口径一致。
-  static const costNum = TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: PreviewColors.ink);
-  static const costLabel = TextStyle(fontSize: 11.5, color: PreviewColors.sub);
-  static const statusLine = TextStyle(fontSize: 11, color: PreviewColors.chipGray);
+  static const costNum = TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: PreviewColors.ink);
+  static const costLabel = TextStyle(fontSize: 13, color: PreviewColors.sub);
+  static const statusLine = TextStyle(fontSize: 12.5, color: PreviewColors.chipGray);
 }
 
 /// 预览页文案常量（**单一来源**，评审 grep 一处即可）

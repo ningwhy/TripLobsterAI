@@ -406,16 +406,15 @@ class _TripPhotoAlbumPageState extends State<TripPhotoAlbumPage> {
               const Icon(Icons.collections_bookmark_outlined, size: 42, color: AppColors.primary),
               const SizedBox(height: 12),
               const Text(
-                '按「地点 × 同行人物」智能整理小队照片',
+                '按地点与人物整理照片',
                 textAlign: TextAlign.center,
-                style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
+                style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
               ),
               const SizedBox(height: 8),
               const Text(
-                '点击上方「扫描匹配本机」，系统会自动按拍摄 GPS 与行程时刻表把照片归入各个景点/餐厅/酒店，'
-                '你还可以标记照片中的同行人并与小队成员一键同步。',
+                '自动按 GPS 与时间归档，支持组内同步',
                 textAlign: TextAlign.center,
-                style: TextStyle(fontSize: 12, color: AppColors.textSub, height: 1.5),
+                style: TextStyle(fontSize: 14, color: AppColors.textSub, height: 1.45),
               ),
               const SizedBox(height: 16),
               ElevatedButton.icon(

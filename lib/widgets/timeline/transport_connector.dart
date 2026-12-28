@@ -36,10 +36,10 @@ class TransportConnector extends StatelessWidget {
     return Row(
       crossAxisAlignment: CrossAxisAlignment.center,
       children: [
-        // 左侧时间列留白（48）+ 轴线圆点列（26）= 74，与 TimelineRow 严格对齐
-        const SizedBox(width: 48),
+        // 左侧时间列留白（56）+ 轴线圆点列（24）= 80，与 TimelineRow 严格对齐
+        const SizedBox(width: 56),
         SizedBox(
-          width: 26,
+          width: 24,
           child: Center(
             child: Container(
               width: isIntercity ? 8 : 6,
@@ -53,7 +53,7 @@ class TransportConnector extends StatelessWidget {
         ),
         Expanded(
           child: Padding(
-            padding: const EdgeInsets.fromLTRB(0, 0, 12, 6),
+            padding: const EdgeInsets.fromLTRB(0, 2, 12, 8),
             child: isIntercity ? _buildIntercityBar() : _buildIntraCityPill(),
           ),
         ),
@@ -77,10 +77,10 @@ class TransportConnector extends StatelessWidget {
     return GestureDetector(
       onTap: onTap,
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
         decoration: BoxDecoration(
           color: locked ? const Color(0xFFEEF0FF) : const Color(0xFFFFF3F5),
-          borderRadius: BorderRadius.circular(11),
+          borderRadius: BorderRadius.circular(14),
           border: Border.all(
             color: locked ? const Color(0xFFD0CAFC) : const Color(0xFFFFCCD4),
           ),
@@ -99,45 +99,37 @@ class TransportConnector extends StatelessWidget {
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
-                            fontSize: 12,
+                            fontSize: 14.5,
                             fontWeight: FontWeight.w800,
                             color: locked ? OctopusColors.primaryInk : const Color(0xFFC93A4E),
                           ),
                         ),
                       ),
-                      const SizedBox(width: 6),
+                      const SizedBox(width: 7),
                       Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
+                        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
                         decoration: BoxDecoration(
                           color: locked ? OctopusColors.primary : OctopusColors.cardRed,
-                          borderRadius: BorderRadius.circular(4),
+                          borderRadius: BorderRadius.circular(6),
                         ),
                         child: Text(
-                          locked ? '已锁定' : '待定班次',
-                          style: const TextStyle(fontSize: 9.5, fontWeight: FontWeight.w700, color: Colors.white),
+                          locked ? '已定' : '待定',
+                          style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: Colors.white),
                         ),
                       ),
                     ],
                   ),
                   if (timeRange != null || durText != null) ...[
-                    const SizedBox(height: 3),
+                    const SizedBox(height: 5),
                     Text(
                       [
                         if (timeRange != null) timeRange,
-                        if (durText != null) '约$durText',
+                        if (durText != null) durText,
                       ].join(' · '),
-                      style: const TextStyle(fontSize: 11, color: PreviewColors.sub, fontWeight: FontWeight.w500),
-                    ),
-                  ],
-                  if (t.routeSummary != null && t.routeSummary!.trim().isNotEmpty) ...[
-                    const SizedBox(height: 2),
-                    Text(
-                      t.routeSummary!.trim(),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
                       style: TextStyle(
-                        fontSize: 10.5,
-                        color: locked ? OctopusColors.primaryInk.withValues(alpha: 0.85) : const Color(0xFFB54959),
+                        fontSize: 14,
+                        color: locked ? OctopusColors.ink : const Color(0xFF8C2A3A),
+                        fontWeight: FontWeight.w700,
                       ),
                     ),
                   ],
@@ -146,24 +138,10 @@ class TransportConnector extends StatelessWidget {
               ),
             ),
             if (onTap != null)
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    hasNo ? '修改' : '填班次',
-                    style: TextStyle(
-                      fontSize: 11,
-                      fontWeight: FontWeight.w700,
-                      color: locked ? OctopusColors.primaryInk : const Color(0xFFC93A4E),
-                    ),
-                  ),
-                  const SizedBox(width: 2),
-                  Icon(
-                    Icons.chevron_right_rounded,
-                    size: 15,
-                    color: locked ? OctopusColors.primaryInk : const Color(0xFFC93A4E),
-                  ),
-                ],
+              Icon(
+                Icons.chevron_right_rounded,
+                size: 20,
+                color: locked ? OctopusColors.primaryInk : const Color(0xFFC93A4E),
               ),
           ],
         ),
@@ -177,27 +155,15 @@ class TransportConnector extends StatelessWidget {
     if (t.durationMinutes != null && t.durationMinutes! > 0) {
       parts.add(_fmtDur(t.durationMinutes!));
     }
-    if (t.distance != null && t.distance! > 0) {
-      final km = t.distance! > 200 ? t.distance! / 1000.0 : t.distance!;
-      parts.add('${km.toStringAsFixed(km >= 10 ? 0 : 1)}km');
-    }
-    final summary = (t.routeSummary ?? '').trim();
-    final timeSpan = (t.departureTime != null &&
-            t.departureTime!.isNotEmpty &&
-            t.arrivalTime != null &&
-            t.arrivalTime!.isNotEmpty)
-        ? '${t.departureTime}→${t.arrivalTime}'
-        : '';
-
     return Align(
       alignment: Alignment.centerLeft,
       child: GestureDetector(
         onTap: onTap,
         child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+          padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
           decoration: BoxDecoration(
             color: Colors.white,
-            borderRadius: BorderRadius.circular(summary.isNotEmpty ? 12 : 999),
+            borderRadius: BorderRadius.circular(999),
             border: Border.all(color: OctopusColors.cardLine),
           ),
           child: Column(
@@ -207,45 +173,22 @@ class TransportConnector extends StatelessWidget {
               Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Flexible(
-                    child: Text(
-                      parts.join(' · '),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        fontSize: 10.5,
-                        fontWeight: FontWeight.w700,
-                        color: OctopusColors.ink,
-                      ),
+                  Text(
+                    parts.join(' · '),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                      color: OctopusColors.ink,
                     ),
                   ),
-                  if (timeSpan.isNotEmpty) ...[
-                    const SizedBox(width: 6),
-                    Text(
-                      timeSpan,
-                      style: const TextStyle(fontSize: 10, color: PreviewColors.dim),
-                    ),
-                  ],
                   if (onTap != null) ...[
                     const SizedBox(width: 4),
-                    const Icon(Icons.edit_outlined, size: 11, color: PreviewColors.dim),
+                    const Icon(Icons.chevron_right_rounded, size: 15, color: PreviewColors.dim),
                   ],
                 ],
               ),
-              if (summary.isNotEmpty) ...[
-                const SizedBox(height: 2),
-                Text(
-                  summary,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    fontSize: 10.5,
-                    height: 1.3,
-                    color: OctopusColors.primaryInk,
-                    fontWeight: FontWeight.w500,
-                  ),
-                ),
-              ],
               ..._buildLineExtras(),
             ],
           ),

@@ -261,10 +261,7 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
   /// 拿对了没"看的是出发日，不是其中某一天。
   String get _tripSubtitle {
     final d = widget.trip.startDate;
-    final ymd = '${d.year.toString().padLeft(4, '0')}-'
-        '${d.month.toString().padLeft(2, '0')}-'
-        '${d.day.toString().padLeft(2, '0')}';
-    return '出发 $ymd · 共 ${widget.trip.totalDays} 天';
+    return '${d.month}月${d.day}日 · ${widget.trip.totalDays}天';
   }
 
   // ---------------- build ----------------
@@ -290,6 +287,8 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
     final activeDay = days[_activeDayIndex];
     final activeTimeline = ElementTimelineEngine.buildDayTimeline(activeDay);
 
+    final hasNetworkPriceSource = widget.trip.allLocations
+        .any((l) => _priceSource.supports(l) && _priceSource.needsNetwork(l));
     return Scaffold(
       backgroundColor: PreviewColors.pageBg,
       body: SafeArea(
@@ -297,6 +296,7 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
         child: Column(
           children: [
             PreviewTopBar(
+              title: widget.trip.name,
               onBack: () => Navigator.of(context).maybePop(),
               onRecalc: _recalcSchedule,
               recalculating: _recalculating,
@@ -310,10 +310,9 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
               onInvite: _onInvite,
               onTap: _openMembers,
             ),
-            _buildTripMetaBar(),
             Container(
               color: PreviewColors.navy,
-              padding: const EdgeInsets.fromLTRB(10, 2, 10, 8),
+              padding: const EdgeInsets.fromLTRB(10, 2, 10, 10),
               child: DayStrip(
                 days: days,
                 activeIndex: _activeDayIndex,
@@ -328,26 +327,15 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
             if (_mode == _PreviewMode.memory) _buildMemoryModePanel(activeTimeline),
             _buildWorkspaceQuickStrip(),
             if (_needsRecalc) _buildRecalcPromptBanner(),
-            PriceRefreshBar(
-              loading: _prices.isLoading,
-              // 【A-15】置灰**由数据源驱动**：只要有任一地点「既计价、又需要联网」就亮起。
-              //
-              // 两层判断缺一不可（架构师 v1.9 指出，采纳）：
-              // - `supports(l)`    = 该类型是否被计价（餐饮/跨城 ✅，酒店/景点 ❌）
-              // - `needsNetwork(l)` = 是否需要联网取价（本轮恒 false）
-              // 少了 `supports` 的话，若将来出现「支持计价但数据随 payload 下发」的类型，
-              // 按钮会亮起却拉回一条根本不会被引用的价 —— `priceOf` 首行即
-              // `if (!supports(loc)) return null`，白烧配额且无任何报错。
-              //
-              // 本轮二者恒 false → 恒置灰；OTA 接入后只改 `requestKindFor` 一处即自动亮起。
-              enabled: widget.trip.allLocations
-                  .any((l) => _priceSource.supports(l) && _priceSource.needsNetwork(l)),
-              // 无可刷项时兜底常驻说明，避免用户以为功能坏了
-              status: _prices.refreshStatus.isNotEmpty
-                  ? _prices.refreshStatus
-                  : PreviewStrings.priceOfflineNote,
-              onRefresh: _refreshPrices,
-            ),
+            if (hasNetworkPriceSource)
+              PriceRefreshBar(
+                loading: _prices.isLoading,
+                enabled: hasNetworkPriceSource,
+                status: _prices.refreshStatus.isNotEmpty
+                    ? _prices.refreshStatus
+                    : PreviewStrings.priceOfflineNote,
+                onRefresh: _refreshPrices,
+              ),
             Expanded(
               child: NotificationListener<ScrollNotification>(
                 onNotification: _onScroll,
@@ -474,6 +462,7 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
         onRecordLeave: isLive && !loc.isBoundaryMirror
             ? () => _recordPointActualTime(day, loc, isArrival: false)
             : null,
+        concise: true,
       );
       rows.add(
         ParticleDissolve(
@@ -565,7 +554,10 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
   /// ⛔ **不渲染「已校验通过」**：没有提示只表示本设计列出的规则未触发，
   ///    不代表现实行程得到保证（设计 §1.6 语义第五问）。
   Widget _buildDaySummary(DayCheckResult result) {
-    if (!result.hasAnyIssue) return const SizedBox.shrink();
+    // 极简模式：只在存在真实冲突（blocking）或紧迫提醒（reminder）时提示，不再每天堆砌长灰字 CH-09
+    if (result.blockingCount == 0 && result.reminderCount == 0) {
+      return const SizedBox.shrink();
+    }
 
     final rows = <Widget>[];
     if (result.blockingCount > 0) {
@@ -583,14 +575,9 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
         ),
       );
     }
-    for (final issue in result.displayIssues) {
-      if (issue.code != ItineraryIssueCode.ch09OpenHoursUnknown) continue;
-      // 文案来自 checker（单一来源）：改了规则不会产生"摘要说 1 个、卡片说 2 个"的漂移
-      rows.add(IssueNote(severity: IssueSeverity.neutral, text: issue.message));
-    }
 
     return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 6, 12, 0),
+      padding: const EdgeInsets.fromLTRB(12, 8, 12, 2),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: rows,
@@ -1447,53 +1434,7 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
     }
   }
 
-  // ---------------- 行程级点线元信息条 + 线编辑 + 跨天移动 ----------------
-
-  Widget _buildTripMetaBar() {
-    final t = widget.trip;
-    final modeText = switch (t.tripMode) {
-      TripMode.pureDrive => '🚗 纯自驾',
-      TripMode.pureTransit => '🚄 公共交通',
-      TripMode.transitPlusRental => '✈️+🚗 落地租车',
-    };
-    final partyText = t.children > 0 ? '${t.adults}大${t.children}小' : '${t.adults}成人';
-    final budgetText = switch (t.budget) {
-      'economy' => '经济档',
-      'luxury' => '高档',
-      _ => '舒适档',
-    };
-    final homeCity = t.homeLocation?.city?.trim();
-    final chips = <String>[
-      if (homeCity != null && homeCity.isNotEmpty) '🏠 $homeCity出发',
-      modeText,
-      '$partyText · ${t.rooms}间',
-      budgetText,
-    ];
-    return Container(
-      width: double.infinity,
-      color: PreviewColors.navy,
-      padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
-      child: Wrap(
-        spacing: 6,
-        runSpacing: 4,
-        children: chips
-            .map(
-              (c) => Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2.5),
-                decoration: BoxDecoration(
-                  color: Colors.white.withValues(alpha: 0.16),
-                  borderRadius: BorderRadius.circular(999),
-                ),
-                child: Text(
-                  c,
-                  style: const TextStyle(fontSize: 10.5, color: Colors.white, fontWeight: FontWeight.w600),
-                ),
-              ),
-            )
-            .toList(),
-      ),
-    );
-  }
+  // ---------------- 线编辑 + 跨天移动 ----------------
 
   Future<void> _editTransportEdge(Location loc) async {
     final existing = loc.transport;
@@ -2157,33 +2098,33 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
 
     return Container(
       color: Colors.white,
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      padding: const EdgeInsets.fromLTRB(12, 6, 12, 10),
       child: Row(
         children: [
           Expanded(
             child: _hubPill(
               icon: Icons.confirmation_number_outlined,
-              label: '票务预订 ${manifest.bookedCount}/$actionable',
+              label: '票务 ${manifest.bookedCount}/$actionable',
               color: const Color(0xFF5B58D6),
               bg: const Color(0xFFEEF0FF),
               onTap: _openBookingHub,
             ),
           ),
-          const SizedBox(width: 6),
+          const SizedBox(width: 8),
           Expanded(
             child: _hubPill(
-              icon: Icons.explore_outlined,
-              label: '天气与吃玩经验',
+              icon: Icons.wb_sunny_outlined,
+              label: '指南',
               color: const Color(0xFF0D9B84),
               bg: const Color(0xFFF0FBF8),
               onTap: _openLocalGuide,
             ),
           ),
-          const SizedBox(width: 6),
+          const SizedBox(width: 8),
           Expanded(
             child: _hubPill(
               icon: Icons.photo_library_outlined,
-              label: photoTotal > 0 ? '小队相册 ($photoTotal)' : '地点·人物相册',
+              label: photoTotal > 0 ? '相册 $photoTotal' : '相册',
               color: const Color(0xFFB26A00),
               bg: const Color(0xFFFFF8E1),
               onTap: () => _openPhotoAlbum(),
@@ -2203,24 +2144,24 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
   }) {
     return InkWell(
       onTap: onTap,
-      borderRadius: BorderRadius.circular(10),
+      borderRadius: BorderRadius.circular(12),
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
         decoration: BoxDecoration(
           color: bg,
-          borderRadius: BorderRadius.circular(10),
+          borderRadius: BorderRadius.circular(12),
         ),
         child: Row(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            Icon(icon, size: 14, color: color),
-            const SizedBox(width: 4),
+            Icon(icon, size: 16, color: color),
+            const SizedBox(width: 5),
             Flexible(
               child: Text(
                 label,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: color),
+                style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700, color: color),
               ),
             ),
           ],

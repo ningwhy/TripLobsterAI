@@ -20,53 +20,30 @@ class OvernightHingeBridge extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final wakeText = (nextStartTime != null && nextStartTime!.isNotEmpty)
-        ? '次晨 $nextStartTime 从此酒店出发'
-        : '次日从同一酒店继续出发';
+        ? ' · 次晨 $nextStartTime'
+        : '';
 
     return Container(
-      margin: const EdgeInsets.fromLTRB(20, 2, 12, 8),
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      margin: const EdgeInsets.fromLTRB(14, 2, 14, 10),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
       decoration: BoxDecoration(
         color: const Color(0xFFEEF0FF),
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: const Color(0xFFD5D2FC)),
+        borderRadius: BorderRadius.circular(14),
       ),
       child: Row(
         children: [
-          Container(
-            width: 24,
-            height: 24,
-            decoration: BoxDecoration(
-              color: OctopusColors.primary,
-              borderRadius: BorderRadius.circular(7),
-            ),
-            child: const Icon(Icons.nightlight_round, size: 13, color: Colors.white),
-          ),
-          const SizedBox(width: 9),
+          const Icon(Icons.nightlight_round, size: 17, color: OctopusColors.primaryInk),
+          const SizedBox(width: 8),
           Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'D$fromDayNumber → D$toDayNumber 跨天住宿分界',
-                  style: const TextStyle(
-                    fontSize: 10.5,
-                    fontWeight: FontWeight.w700,
-                    color: OctopusColors.primaryInk,
-                  ),
-                ),
-                const SizedBox(height: 1.5),
-                Text(
-                  '入住「$hotelName」 · $wakeText',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    fontSize: 11,
-                    color: OctopusColors.ink,
-                    fontWeight: FontWeight.w500,
-                  ),
-                ),
-              ],
+            child: Text(
+              '宿 $hotelName$wakeText',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                fontSize: 13.5,
+                color: OctopusColors.primaryInk,
+                fontWeight: FontWeight.w700,
+              ),
             ),
           ),
         ],

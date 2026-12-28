@@ -31,9 +31,9 @@ class TimelineRow extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         SizedBox(
-          width: 48,
+          width: 56,
           child: Padding(
-            padding: const EdgeInsets.only(top: 12, right: 7),
+            padding: const EdgeInsets.only(top: 15, right: 6),
             child: Text(
               timeText ?? '',
               textAlign: TextAlign.right,
@@ -42,9 +42,9 @@ class TimelineRow extends StatelessWidget {
           ),
         ),
         SizedBox(
-          width: 26,
+          width: 24,
           child: Padding(
-            padding: const EdgeInsets.only(top: 12),
+            padding: const EdgeInsets.only(top: 17),
             child: Center(
               child: Container(
                 width: 10,
@@ -100,7 +100,7 @@ class TimelineBlock extends StatelessWidget {
     return Stack(
       children: [
         const Positioned(
-          left: 60,
+          left: 67,
           top: 0,
           bottom: 16,
           width: 2,

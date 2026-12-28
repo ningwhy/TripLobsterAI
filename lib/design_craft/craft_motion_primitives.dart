@@ -1144,7 +1144,7 @@ class SlidingSegmentedPill<T> extends StatelessWidget {
         final innerWidth = math.max(0.0, constraints.maxWidth - 6);
         final segWidth = count > 0 ? innerWidth / count : 0.0;
         return Container(
-          height: 36,
+          height: 42,
           padding: const EdgeInsets.all(3),
           decoration: BoxDecoration(
             color: trackColor,
@@ -1192,15 +1192,15 @@ class SlidingSegmentedPill<T> extends StatelessWidget {
                               if (opt.icon != null) ...[
                                 Icon(
                                   opt.icon,
-                                  size: 13.5,
+                                  size: 15.5,
                                   color: opt.value == value ? Colors.white : CraftPalette.ink,
                                 ),
-                                const SizedBox(width: 4),
+                                const SizedBox(width: 5),
                               ],
                               Text(
                                 opt.label,
                                 style: TextStyle(
-                                  fontSize: 12,
+                                  fontSize: 14,
                                   fontWeight: FontWeight.w700,
                                   color: opt.value == value ? Colors.white : CraftPalette.ink,
                                 ),

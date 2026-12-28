@@ -11,13 +11,11 @@ class PreviewTopBar extends StatelessWidget implements PreferredSizeWidget {
   final VoidCallback? onRecalc;
   final bool recalculating;
 
-  /// 标题下方的副行（如「出发 2026-10-01 · 共 3 天」）。
-  ///
-  /// 【TL-10 回归】旧版预览页顶部有「出发日期」元信息卡，重写时整条掉了。
-  /// 分组头虽有每天的日期，但**行程级**的出发日与总天数仍是需要一眼确认的信息
-  /// —— 用户核对"这趟行程拿对没有"看的是出发日，不是其中某一天。故补回。
-  /// 传 null / 空串则不显示（顶栏高度相应回落到 48）。
+  /// 标题下方的副行（如「10/1 · 3天」）。
   final String? subtitle;
+
+  /// 顶栏标题（默认「行程预览」；建议传入真实行程名）
+  final String title;
 
   const PreviewTopBar({
     super.key,
@@ -28,11 +26,12 @@ class PreviewTopBar extends StatelessWidget implements PreferredSizeWidget {
     this.onRecalc,
     this.recalculating = false,
     this.subtitle,
+    this.title = '行程预览',
   });
 
   @override
   Size get preferredSize =>
-      Size.fromHeight(subtitle == null || subtitle!.isEmpty ? 48 : 58);
+      Size.fromHeight(subtitle == null || subtitle!.isEmpty ? 52 : 62);
 
   @override
   Widget build(BuildContext context) {
@@ -52,15 +51,20 @@ class PreviewTopBar extends StatelessWidget implements PreferredSizeWidget {
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  const Text('行程预览', style: PreviewText.title),
+                  Text(
+                    title,
+                    style: PreviewText.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
                   if (subtitle != null && subtitle!.isNotEmpty)
                     Padding(
-                      padding: const EdgeInsets.only(top: 2),
+                      padding: const EdgeInsets.only(top: 1),
                       child: Text(
                         subtitle!,
                         style: PreviewText.statusLine.copyWith(
                           color: Colors.white70,
-                          fontSize: 10.5,
+                          fontSize: 12.5,
                         ),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
