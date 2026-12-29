@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show ScrollCacheExtent;
 import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -22,6 +23,7 @@ import '../utils/day_anchor.dart';
 import '../utils/element_timeline_engine.dart';
 import '../utils/itinerary_checker.dart';
 import '../utils/ota_deeplink.dart';
+import '../utils/scenic_zone_grouper.dart';
 import '../providers/trip_provider.dart';
 import '../widgets/timeline/day_anchor_table.dart';
 import '../widgets/timeline/day_cost_bar.dart';
@@ -34,6 +36,7 @@ import '../widgets/timeline/members_bar.dart';
 import '../widgets/timeline/overnight_hinge_bridge.dart';
 import '../widgets/timeline/price_refresh_bar.dart';
 import '../widgets/timeline/preview_top_bar.dart';
+import '../widgets/timeline/scenic_zone_card.dart';
 import '../widgets/timeline/timeline_row.dart';
 import '../widgets/timeline/transport_connector.dart';
 import '../widgets/timeline/transport_edge_sheet.dart';
@@ -46,6 +49,7 @@ import 'location_search_page.dart';
 import 'trip_booking_hub_page.dart';
 import 'local_guide_page.dart';
 import 'trip_photo_album_page.dart';
+import 'zone_play_plan_page.dart';
 
 /// 行程预览：常驻头 + 单个长列表 + 运行时聚合层
 ///
@@ -154,14 +158,19 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
     setState(_anchor.markDirty);
   }
 
+  bool _measureAnchorsNow() {
+    final ctx = _listKey.currentContext;
+    if (ctx == null || !_scrollController.hasClients) return false;
+    final box = ctx.findRenderObject();
+    if (box is! RenderBox) return false;
+    _anchor.measure(box, _scrollController.position);
+    return _anchor.offsetOf(_activeDayIndex) != null;
+  }
+
   void _scheduleMeasure() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      final ctx = _listKey.currentContext;
-      if (ctx == null || !_scrollController.hasClients) return;
-      final box = ctx.findRenderObject();
-      if (box is! RenderBox) return;
-      _anchor.measure(box, _scrollController.position);
+      _measureAnchorsNow();
     });
   }
 
@@ -202,23 +211,45 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
   void _onDayTap(int i) {
     setState(() => _activeDayIndex = i); // 立即高亮，不等动画
     _centerDayStripCell(i); // >7 天横滚模式：选中格滚到中间
-    _anchor.isProgrammatic = true;
-    final target = _anchor.targetFor(i);
-    if (target == null) {
-      // 偏移表尚未测量 → 下一帧重测后重试一次
-      _scheduleMeasure();
+    _scrollToDay(i);
+  }
+
+  Future<void> _scrollToDay(int i) async {
+    if (!_scrollController.hasClients) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted) return;
-        final t = _anchor.targetFor(i);
-        if (t != null) {
-          _animateTo(t, i);
-        } else {
-          _anchor.isProgrammatic = false;
-        }
+        if (mounted) _scrollToDay(i);
       });
       return;
     }
-    _animateTo(target, i);
+    _anchor.isProgrammatic = true;
+    _measureAnchorsNow();
+    double? target = _anchor.targetFor(i);
+
+    // 超长行程（超出 cacheExtent）渐进挂载目标分组头后再精确滚动
+    for (var step = 0; step < 8 && mounted && target == null && _scrollController.hasClients; step++) {
+      final pos = _scrollController.position;
+      final next = (pos.pixels + pos.viewportDimension * 1.5).clamp(0.0, pos.maxScrollExtent);
+      if ((next - pos.pixels).abs() < 1.0) break;
+      _scrollController.jumpTo(next);
+      await WidgetsBinding.instance.endOfFrame;
+      if (!mounted) return;
+      _measureAnchorsNow();
+      target = _anchor.targetFor(i);
+    }
+
+    if (mounted && _scrollController.hasClients) {
+      final maxExt = _scrollController.position.maxScrollExtent;
+      final clamped = (target ?? maxExt).clamp(0.0, maxExt);
+      await _scrollController.animateTo(
+        clamped,
+        duration: const Duration(milliseconds: 320),
+        curve: Curves.easeOutCubic,
+      );
+      if (!mounted) return;
+      _measureAnchorsNow();
+    }
+    // 动画结束后直接复位抑制标记，不再用 activeIndex 反向覆盖用户点击的末日高亮
+    _anchor.isProgrammatic = false;
   }
 
   /// 【横滚接线】>7 天时把选中格横向居中（PM 规格：`animateTo`，300ms）。
@@ -249,19 +280,6 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
       duration: const Duration(milliseconds: 300),
       curve: Curves.easeInOut,
     );
-  }
-
-  Future<void> _animateTo(double target, int i) async {
-    await _scrollController.animateTo(
-      target,
-      duration: const Duration(milliseconds: 350),
-      curve: Curves.easeInOut,
-    );
-    if (!mounted) return;
-    _anchor.isProgrammatic = false;
-    // 动画结束做一次 spy 校正（防停在两个分组之间）
-    final idx = _anchor.activeIndex(_scrollController.offset);
-    if (idx != _activeDayIndex) setState(() => _activeDayIndex = idx);
   }
 
   bool _onScroll(ScrollNotification n) {
@@ -357,6 +375,7 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
                 child: ListView(
                   key: _listKey,
                   controller: _scrollController,
+                  scrollCacheExtent: const ScrollCacheExtent.pixels(12000),
                   padding: const EdgeInsets.fromLTRB(0, 0, 0, 96),
                   children: [
                     for (var i = 0; i < days.length; i++) _buildDaySection(i, days[i], days),
@@ -402,8 +421,46 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
     final isMemory = _mode == _PreviewMode.memory;
 
     final rows = <Widget>[];
-    for (var k = 0; k < slots.length; k++) {
-      final s = slots[k];
+    final entries = groupDaySlotsByScenicZone(slots);
+    for (var ei = 0; ei < entries.length; ei++) {
+      final entry = entries[ei];
+      if (entry is ScenicZoneGroup) {
+        final incoming = entry.incomingTransport;
+        if (incoming != null) {
+          final firstLoc = entry.firstLocation;
+          final lineView = timeline.lineViewFor(incoming.id);
+          rows.add(
+            TransportConnector(
+              transport: incoming,
+              dualTrackView: lineView,
+              isLiveMode: isLive,
+              isMemoryMode: isMemory,
+              onTap: () => _editTransportEdge(firstLoc),
+              onOpenPhotos: incoming.photoIds.isNotEmpty
+                  ? () => _openPhotoAlbum(initialTransportId: incoming.id)
+                  : null,
+              onRecordActual: isLive ? () => _recordLineActualTime(day, firstLoc, incoming) : null,
+            ),
+          );
+        }
+        rows.add(
+          TimelineRow(
+            timeText: _clockText(entry.startMinutes),
+            dotColor: OctopusColors.primary,
+            child: ScenicZoneCard(
+              group: entry,
+              arrivalText: _clockText(entry.startMinutes),
+              leaveText: _clockText(entry.endMinutes),
+              hasBlockingIssue: entry.hasBlockingIssue(result),
+              onTap: () => _openZonePlayPlan(index, entry),
+            ),
+          ),
+        );
+        rows.add(const SizedBox(height: 7));
+        continue;
+      }
+
+      final s = (entry as SingleSlotEntry).slot;
       final loc = s.location;
       final pointView = timeline.pointViewFor(loc.id);
       // 独立的「线」组件：在目标点之前显式呈现跨城大交通卡或同城转场胶囊，点击可直接编辑班次/交通方式
@@ -479,7 +536,7 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
                       ? pointView!.effectiveArrive
                       : s.arrival),
             ),
-            dotColor: TimelineRow.dotColorOf(loc, isTripStart: isTripStartDay && k == 0),
+            dotColor: TimelineRow.dotColorOf(loc, isTripStart: isTripStartDay && ei == 0),
             child: isActiveLiveStop
                 ? BorderBeamCard(
                     borderRadius: 12,
@@ -1214,12 +1271,55 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
     );
   }
 
+  Future<void> _openZonePlayPlan(int dayIndex, ScenicZoneGroup group) async {
+    await Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => ZonePlayPlanPage(
+          trip: widget.trip,
+          dayIndex: dayIndex,
+          zoneKey: group.zoneKey,
+          initialTitle: group.title,
+        ),
+      ),
+    );
+    if (!mounted) return;
+    setState(_anchor.markDirty);
+  }
+
   void _showLocationSheet(Location loc) {
     final provider = context.read<TripProvider>();
     final hasHotelCandidates = loc.type == LocationType.hotel &&
         (loc.hotelCandidates ?? const <Map<String, dynamic>>[])
             .where((c) => c['name'] != loc.name)
             .isNotEmpty;
+
+    Location? linkedEdgeTarget;
+    String? linkedTransportLabel;
+    if (loc.type == LocationType.transport) {
+      if (loc.transport?.scope == TransportScope.intercity) {
+        linkedEdgeTarget = loc;
+      } else {
+        for (final day in _days) {
+          final idx = day.locations.indexWhere((l) => l.id == loc.id);
+          if (idx >= 0 && idx + 1 < day.locations.length) {
+            final next = day.locations[idx + 1];
+            if (next.transport?.scope == TransportScope.intercity) {
+              linkedEdgeTarget = next;
+            }
+            break;
+          }
+        }
+      }
+      final edge = linkedEdgeTarget?.transport;
+      if (edge != null) {
+        final no = edge.flightNumber?.trim();
+        linkedTransportLabel = no != null && no.isNotEmpty
+            ? '切换关联${edge.displayName} $no'
+            : '选择 / 修改关联${edge.displayName}班次';
+      }
+    }
+
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -1242,6 +1342,9 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
         onSwitchHotel: hasHotelCandidates ? () => _showHotelSwitch(loc) : null,
         onOpenDayGuide: _openLocalGuide,
         onOpenPhotos: () => _openPhotoAlbum(initialLocationId: loc.id),
+        linkedTransportLabel: linkedTransportLabel,
+        onEditLinkedTransport:
+            linkedEdgeTarget != null ? () => _editTransportEdge(linkedEdgeTarget!) : null,
       ),
     );
   }

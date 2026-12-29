@@ -26,6 +26,13 @@ function normKey(name = '') {
   return String(name || '').replace(/[\s()（）·\-_,，。、]/g, '').toLowerCase();
 }
 
+function brandKey(name = '') {
+  const stripped = String(name || '')
+    .replace(/[（(][^()（）]*[)）]/g, '')
+    .replace(/(旗舰店|分店|店)$/g, '');
+  return normKey(stripped);
+}
+
 function safeJsonParse(raw) {
   if (!raw || typeof raw !== 'string') return null;
   const trimmed = raw.trim().replace(/^```json\s*/i, '').replace(/```\s*$/i, '').trim();
@@ -334,6 +341,14 @@ export async function stage1RecallFourCategories(ctx, deps) {
     }
     // 控制小并发（借助 amapProxy 内部串行限频队列）
     await Promise.all(resolveTasks.map((fn) => fn()));
+    // 同日午/晚餐去重（避免同一品牌分店如两家「阿嬷手作」在一天内重复出现）
+    for (const slot of daySlots) {
+      if (slot.lunch && slot.dinner) {
+        if (slot.lunch.id === slot.dinner.id || (brandKey(slot.lunch.name) && brandKey(slot.lunch.name) === brandKey(slot.dinner.name))) {
+          slot.dinner = null;
+        }
+      }
+    }
     for (const c of closedReplaced) {
       warnings.push(`「${c.name}」在 ${c.dateISO} 当天闭馆，已自动替换为其他开放点位`);
     }
@@ -471,21 +486,33 @@ export async function stage2OrderStayPoints(stage1, ctx, deps) {
     const tailAnchor = isLastDay && hubAnchors?.arrPoi && roundTrip ? hubAnchors.arrPoi : null;
     const orderedPlay = calcTourWithAnchors(playShop, headAnchor, tailAnchor, deps.haversineKm);
 
-    // 若当天缺午/晚餐真实餐厅 POI，按当日核心坐标用高德补齐真实餐厅
+    // 若当天缺午/晚餐真实餐厅 POI，按当日核心坐标用高德补齐真实餐厅（严防同品牌重复）
     const centerRef = orderedPlay[0] || headAnchor || null;
     let lunch = slot.lunch;
     let dinner = slot.dinner;
+    const isSameMeal = (a, b) => {
+      if (!a || !b) return false;
+      if (a.id && b.id && a.id === b.id) return true;
+      const ka = brandKey(a.name);
+      return Boolean(ka && ka === brandKey(b.name));
+    };
+    if (isSameMeal(lunch, dinner)) dinner = null;
+    const usedMealBrands = new Set([lunch ? brandKey(lunch.name) : '', dinner ? brandKey(dinner.name) : ''].filter(Boolean));
     const allowLunch = !(i === 0 && hubAnchors && hubAnchors.arrMin + 45 > 14 * 60 + 30);
     const allowDinner = !(isLastDay && hubAnchors && roundTrip);
     if (allowLunch && !lunch && centerRef) {
       const found = await deps.findNearbyRestaurant(centerRef.lng, centerRef.lat, 12 * 60 + 30, dateISO);
-      if (found) lunch = cloneNode(found, { _kind: 'restaurant', _mealFor: '午餐', typecode: '050100' });
+      if (found && !usedMealBrands.has(brandKey(found.name))) {
+        lunch = cloneNode(found, { _kind: 'restaurant', _mealFor: '午餐', typecode: '050100' });
+        usedMealBrands.add(brandKey(found.name));
+      }
     }
     if (allowDinner && !dinner && orderedPlay.length) {
       const tailRef = orderedPlay[orderedPlay.length - 1];
       const found = await deps.findNearbyRestaurant(tailRef.lng, tailRef.lat, 18 * 60 + 30, dateISO);
-      if (found && (!lunch || found.id !== lunch.id)) {
+      if (found && !isSameMeal(lunch, found) && !usedMealBrands.has(brandKey(found.name))) {
         dinner = cloneNode(found, { _kind: 'restaurant', _mealFor: '晚餐', typecode: '050100' });
+        usedMealBrands.add(brandKey(found.name));
       }
     }
 

@@ -445,28 +445,7 @@ class _TransportEdgeSheetState extends State<TransportEdgeSheet> {
               ),
               const SizedBox(height: 12),
 
-              // 跨城 / 同城 切换
-              Row(
-                children: [
-                  _scopeChip('跨城大交通', isInter, () {
-                    setState(() {
-                      _scope = TransportScope.intercity;
-                      if (!_intercityTypes.contains(_type)) _type = TransportType.flight;
-                    });
-                    _loadSchedules();
-                  }),
-                  const SizedBox(width: 8),
-                  _scopeChip('同城转场', !isInter, () {
-                    setState(() {
-                      _scope = TransportScope.intraCity;
-                      if (!_intraTypes.contains(_type)) _type = TransportType.taxi;
-                    });
-                  }),
-                ],
-              ),
-              const SizedBox(height: 10),
-
-              // 交通工具单行横滚
+              // 交通工具单行横滚（自动按当前线类型展示跨城或同城选项，不再出现冗余切换栏）
               SizedBox(
                 height: 40,
                 child: ListView.separated(
@@ -511,17 +490,7 @@ class _TransportEdgeSheetState extends State<TransportEdgeSheet> {
                   _buildLineTicketAndPhotosRow(),
                 ],
               ] else ...[
-                TextField(
-                  controller: _durCtrl,
-                  keyboardType: TextInputType.number,
-                  style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
-                  decoration: InputDecoration(
-                    labelText: '预计耗时（分钟）',
-                    filled: true,
-                    fillColor: Colors.white,
-                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(14)),
-                  ),
-                ),
+                _buildIntraCitySummaryAndDuration(),
               ],
 
               if (_formError != null) ...[
@@ -912,10 +881,70 @@ class _TransportEdgeSheetState extends State<TransportEdgeSheet> {
     );
   }
 
+  Widget _buildIntraCitySummaryAndDuration() {
+    final existing = widget.targetLocation.transport;
+    final summary = existing?.routeSummary?.trim();
+    final distKm = existing?.distance != null && existing!.distance! > 0
+        ? '${(existing.distance! / 1000).toStringAsFixed(1)}km'
+        : null;
+    final curDur = int.tryParse(_durCtrl.text.trim());
+    const presets = [10, 20, 30, 45, 60];
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if ((summary != null && summary.isNotEmpty) || distKm != null) ...[
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 10),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: CraftPalette.hairline),
+            ),
+            child: Text(
+              [if (summary != null && summary.isNotEmpty) summary, if (distKm != null) distKm].join(' · '),
+              style: const TextStyle(fontSize: 13.5, color: CraftPalette.inkSub),
+            ),
+          ),
+          const SizedBox(height: 10),
+        ],
+        Wrap(
+          spacing: 8,
+          runSpacing: 6,
+          children: [
+            for (final m in presets)
+              ChoiceChip(
+                label: Text('$m分', style: const TextStyle(fontSize: 13)),
+                selected: curDur == m,
+                selectedColor: OctopusColors.primarySoft,
+                backgroundColor: Colors.white,
+                side: BorderSide(color: curDur == m ? OctopusColors.primary : CraftPalette.hairline),
+                onSelected: (_) => setState(() => _durCtrl.text = '$m'),
+              ),
+          ],
+        ),
+        const SizedBox(height: 10),
+        TextField(
+          controller: _durCtrl,
+          keyboardType: TextInputType.number,
+          onChanged: (_) => setState(() {}),
+          style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+          decoration: InputDecoration(
+            labelText: '预计耗时（分钟）',
+            filled: true,
+            fillColor: Colors.white,
+            border: OutlineInputBorder(borderRadius: BorderRadius.circular(14)),
+          ),
+        ),
+      ],
+    );
+  }
+
   Widget _buildLineTicketAndPhotosRow() {
     final booked = _bookingStatus == 'booked';
+    final showVoucherInput = booked || _voucherCtrl.text.trim().isNotEmpty;
     return Container(
-      padding: const EdgeInsets.all(11),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
       decoration: BoxDecoration(
         color: Colors.white,
         borderRadius: BorderRadius.circular(14),
@@ -926,61 +955,52 @@ class _TransportEdgeSheetState extends State<TransportEdgeSheet> {
         children: [
           Row(
             children: [
-              _scopeChip('待购票', !booked, () => setState(() => _bookingStatus = 'pending')),
+              const Text('票务', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: CraftPalette.inkSub)),
               const SizedBox(width: 8),
+              _scopeChip('待购票', !booked, () => setState(() => _bookingStatus = 'pending')),
+              const SizedBox(width: 6),
               _scopeChip('已出票', booked, () => setState(() => _bookingStatus = 'booked')),
               const Spacer(),
               if (widget.onOpenBookingUrl != null)
-                TextButton.icon(
+                TextButton(
                   onPressed: widget.onOpenBookingUrl,
-                  icon: const Icon(Icons.open_in_new_rounded, size: 15),
-                  label: const Text('去购票', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700)),
                   style: TextButton.styleFrom(
                     foregroundColor: OctopusColors.primaryInk,
                     padding: const EdgeInsets.symmetric(horizontal: 6),
                     minimumSize: Size.zero,
                     tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                   ),
+                  child: const Text('去购票 ↗', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700)),
                 ),
-            ],
-          ),
-          const SizedBox(height: 8),
-          Row(
-            children: [
-              Expanded(
-                child: TextField(
-                  controller: _voucherCtrl,
-                  style: const TextStyle(fontSize: 13.5),
-                  decoration: InputDecoration(
-                    hintText: '订单号 / 座位号（选填）',
-                    isDense: true,
-                    contentPadding: const EdgeInsets.symmetric(horizontal: 11, vertical: 9),
-                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
-                  ),
-                ),
-              ),
-              if (widget.onOpenPhotos != null) ...[
-                const SizedBox(width: 8),
-                OutlinedButton.icon(
+              if (widget.onOpenPhotos != null)
+                IconButton(
+                  tooltip: '沿途相册',
                   onPressed: () {
                     Navigator.pop(context);
                     widget.onOpenPhotos!();
                   },
-                  icon: const Icon(Icons.photo_library_outlined, size: 15),
-                  label: Text(
-                    widget.photoCount > 0 ? '沿途 ${widget.photoCount}' : '沿途相册',
-                    style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
+                  icon: Badge(
+                    isLabelVisible: widget.photoCount > 0,
+                    label: Text('${widget.photoCount}'),
+                    child: const Icon(Icons.photo_library_outlined, size: 19, color: CraftPalette.ink),
                   ),
-                  style: OutlinedButton.styleFrom(
-                    foregroundColor: CraftPalette.ink,
-                    side: const BorderSide(color: CraftPalette.hairline),
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                  ),
+                  visualDensity: VisualDensity.compact,
                 ),
-              ],
             ],
           ),
+          if (showVoucherInput) ...[
+            const SizedBox(height: 8),
+            TextField(
+              controller: _voucherCtrl,
+              style: const TextStyle(fontSize: 13.5),
+              decoration: InputDecoration(
+                hintText: '订单号 / 座位号（选填）',
+                isDense: true,
+                contentPadding: const EdgeInsets.symmetric(horizontal: 11, vertical: 9),
+                border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+              ),
+            ),
+          ],
         ],
       ),
     );

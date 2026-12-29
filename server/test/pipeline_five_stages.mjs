@@ -326,6 +326,42 @@ const rentalRes = await runFiveStagePipeline(
 check('P9 transitPlusRental 在到达枢纽后自动注入 rental 取车点', rentalRes.trip.days[0].locations.some((l) => l.hubKind === 'rental' && l.isAutoAdded === true));
 check('P10 自驾模式同城边返回 selfDrive 与高速摘要', rentalRes.trip.days[0].locations.some((l) => l.transport?.type === 'selfDrive' && /S32/.test(l.transport?.routeSummary || '')));
 
+// ---------- 测试 3：同日午/晚餐同品牌分店自动去重 ----------
+const dupBrandDeps = makeDeps({
+  llmPayload: {
+    days: [{
+      day: 1,
+      theme: '迪士尼小镇测试',
+      attractions: [{ name: '迪士尼小镇', isFullDay: false }],
+      shopping: [],
+      restaurants: [
+        { meal: 'lunch', name: '阿嬷手作(迪士尼小镇店)' },
+        { meal: 'dinner', name: '阿嬷手作(迪士尼小镇店)' },
+      ],
+    }],
+  },
+});
+const origQueryPois = dupBrandDeps.queryPois;
+dupBrandDeps.queryPois = async (c, q, p) => {
+  if (q.keywords?.includes('阿嬷手作')) {
+    return [{ id: 'r_ama', name: '阿嬷手作(迪士尼小镇店)', lat: 31.1442, lng: 121.6612, city: '上海', typecode: '050100', rating: 4.8, address: '迪士尼小镇', cost: '27' }];
+  }
+  return origQueryPois(c, q, p);
+};
+const dupRes = await runFiveStagePipeline(
+  {
+    city: '上海',
+    days: 1,
+    startDate: '2026-05-02',
+    pace: 'normal',
+    tripMode: 'pureTransit',
+    interests: ['fun'],
+  },
+  dupBrandDeps
+);
+const amaCount = dupRes.trip.days[0].locations.filter((l) => l.name.includes('阿嬷手作')).length;
+check('P16 同日重复餐饮品牌（如两家阿嬷手作）自动去重', amaCount === 1, `amaCount=${amaCount}`);
+
 if (failed > 0) {
   console.error(`\n${failed} CHECK(S) FAILED`);
   process.exit(1);

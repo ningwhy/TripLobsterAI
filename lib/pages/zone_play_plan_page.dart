@@ -1,0 +1,541 @@
+import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+import 'package:url_launcher/url_launcher.dart';
+
+import '../design_craft/craft_sfx.dart';
+import '../design_craft/craft_tokens.dart';
+import '../models/trip_models.dart';
+import '../providers/trip_provider.dart';
+import '../theme/octopus_theme.dart';
+import '../theme/preview_theme.dart';
+import '../utils/itinerary_checker.dart';
+import '../utils/ota_deeplink.dart';
+import '../utils/scenic_zone_grouper.dart';
+import '../widgets/timeline/location_element_sheet.dart';
+import 'local_guide_page.dart';
+import 'trip_photo_album_page.dart';
+
+/// 区域内游玩方案二级页
+///
+/// 承接主时间轴中折叠起来的同一景点区域（如迪士尼小镇内的吃/玩/购），
+/// 展示区域内顺序动线、内部步行连接、重复点位一键合并，并可逐点点击进入详情弹窗。
+class ZonePlayPlanPage extends StatefulWidget {
+  final Trip trip;
+  final int dayIndex;
+  final String zoneKey;
+  final String initialTitle;
+
+  const ZonePlayPlanPage({
+    super.key,
+    required this.trip,
+    required this.dayIndex,
+    required this.zoneKey,
+    required this.initialTitle,
+  });
+
+  @override
+  State<ZonePlayPlanPage> createState() => _ZonePlayPlanPageState();
+}
+
+class _ZonePlayPlanPageState extends State<ZonePlayPlanPage> {
+  TripDay get _day => widget.trip.days[widget.dayIndex];
+
+  List<ItinerarySlot> _resolveCurrentSlots() {
+    final result = checkItineraryDay(_day);
+    final entries = groupDaySlotsByScenicZone(result.slots);
+    for (final e in entries) {
+      if (e is ScenicZoneGroup && e.zoneKey == widget.zoneKey) {
+        return e.slots;
+      }
+    }
+    // 合并/删除后只剩 1 个点位时仍平滑保留显示，避免突然跳空
+    final fallback = result.slots.where((s) {
+      final z = extractScenicZone(s.location);
+      return z != null && (z.key == widget.zoneKey || z.key.contains(widget.zoneKey) || widget.zoneKey.contains(z.key));
+    }).toList();
+    return fallback;
+  }
+
+  Future<void> _deduplicateZone(List<ItinerarySlot> zoneSlots) async {
+    final seenNames = <String>{};
+    final removeIds = <String>{};
+    for (final s in zoneSlots) {
+      final key = normPoiName(s.location.name);
+      if (key.isEmpty) continue;
+      if (!seenNames.add(key)) {
+        removeIds.add(s.location.id);
+      }
+    }
+    if (removeIds.isEmpty) return;
+
+    final provider = context.read<TripProvider>();
+    final nextLocs = _day.locations.where((l) => !removeIds.contains(l.id)).toList();
+    widget.trip.days[widget.dayIndex] = TripDay(
+      id: _day.id,
+      date: _day.date,
+      dayNumber: _day.dayNumber,
+      locations: nextLocs,
+    );
+    await provider.updateTrip(widget.trip);
+    CraftSfx.play(CraftSoundCue.success);
+    if (!mounted) return;
+    setState(() {});
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('已合并 ${removeIds.length} 个重复点位')),
+    );
+  }
+
+  Future<void> _openExternal(String url) async {
+    try {
+      await launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication);
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('未能打开链接，可复制地点名称搜索')),
+      );
+    }
+  }
+
+  Future<void> _openOta(Location loc, String purpose) async {
+    final url = OtaDeepLink.build(loc, purpose);
+    if (!OtaDeepLink.needsConfirm(purpose)) {
+      await _openExternal(url);
+      return;
+    }
+    if (!mounted) return;
+    final go = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(OtaDeepLink.confirmTitle(purpose)),
+        content: Text(OtaDeepLink.confirmText(loc, purpose)),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
+          TextButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('继续')),
+        ],
+      ),
+    );
+    if (go == true) await _openExternal(url);
+  }
+
+  void _openSpotSheet(Location loc) {
+    final provider = context.read<TripProvider>();
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: CraftPalette.canvas,
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
+      builder: (_) => LocationElementSheet(
+        location: loc,
+        onSaveChanged: () {
+          provider.updateTrip(widget.trip);
+          if (mounted) setState(() {});
+        },
+        onNav: () => _openExternal(OtaDeepLink.build(loc, OtaDeepLink.nav)),
+        onCtrip: () => _openOta(loc, OtaDeepLink.purposeOf(loc)),
+        onMeituan: () => _openOta(loc, OtaDeepLink.meituan),
+        onEditStay: () => _editStay(loc),
+        onMoveDay: () => _moveToOtherDay(loc),
+        onRemove: () => _removeSpot(loc),
+        onManualCost: () => _editManualCost(loc),
+        onOpenDayGuide: () => Navigator.push(
+          context,
+          MaterialPageRoute(
+            builder: (_) => LocalGuidePage(trip: widget.trip, initialDayIndex: widget.dayIndex),
+          ),
+        ),
+        onOpenPhotos: () => Navigator.push(
+          context,
+          MaterialPageRoute(
+            builder: (_) => TripPhotoAlbumPage(trip: widget.trip, initialLocationId: loc.id),
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _editStay(Location loc) {
+    const options = [30, 45, 60, 90, 120, 180, 240];
+    final provider = context.read<TripProvider>();
+    showModalBottomSheet<void>(
+      context: context,
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.all(20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text('停留时长', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+              const SizedBox(height: 12),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  for (final m in options)
+                    ChoiceChip(
+                      label: Text(formatDurationMinutes(m)),
+                      selected: loc.stayMinutes == m,
+                      onSelected: (_) async {
+                        Navigator.pop(ctx);
+                        loc.stayMinutes = m;
+                        await provider.updateTrip(widget.trip);
+                        if (mounted) setState(() {});
+                      },
+                    ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _manualRemove(Location loc) async {
+    final provider = context.read<TripProvider>();
+    final nextLocs = _day.locations.where((l) => l.id != loc.id).toList();
+    widget.trip.days[widget.dayIndex] = TripDay(
+      id: _day.id,
+      date: _day.date,
+      dayNumber: _day.dayNumber,
+      locations: nextLocs,
+    );
+    await provider.updateTrip(widget.trip);
+    if (!mounted) return;
+    setState(() {});
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('已移除「${loc.name}」')));
+  }
+
+  void _removeSpot(Location loc) {
+    if (loc.fixed) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('「${loc.name}」是必去点，不能移除')));
+      return;
+    }
+    _manualRemove(loc);
+  }
+
+  Future<void> _moveToOtherDay(Location loc) async {
+    final days = widget.trip.days;
+    final provider = context.read<TripProvider>();
+    final targetIdx = await showModalBottomSheet<int>(
+      context: context,
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Padding(
+              padding: EdgeInsets.all(16),
+              child: Text('移动到哪一天？', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+            ),
+            for (var i = 0; i < days.length; i++)
+              ListTile(
+                enabled: i != widget.dayIndex,
+                title: Text('第 ${days[i].dayNumber} 天（${days[i].date.month}/${days[i].date.day}）'),
+                onTap: () => Navigator.pop(ctx, i),
+              ),
+          ],
+        ),
+      ),
+    );
+    if (targetIdx == null || !mounted) return;
+    final fromList = List<Location>.from(days[widget.dayIndex].locations)..removeWhere((l) => l.id == loc.id);
+    final toList = List<Location>.from(days[targetIdx].locations)..add(loc);
+    days[widget.dayIndex] = TripDay(id: days[widget.dayIndex].id, date: days[widget.dayIndex].date, dayNumber: days[widget.dayIndex].dayNumber, locations: fromList);
+    days[targetIdx] = TripDay(id: days[targetIdx].id, date: days[targetIdx].date, dayNumber: days[targetIdx].dayNumber, locations: toList);
+    await provider.updateTrip(widget.trip);
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _editManualCost(Location loc) async {
+    final provider = context.read<TripProvider>();
+    final ctrl = TextEditingController(text: loc.manualCost == null ? '' : '${loc.manualCost}');
+    final raw = await showDialog<String?>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('记录实付总金额（元）'),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          keyboardType: TextInputType.number,
+          decoration: const InputDecoration(prefixText: '¥ '),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
+          TextButton(onPressed: () => Navigator.pop(ctx, ctrl.text), child: const Text('确定')),
+        ],
+      ),
+    );
+    ctrl.dispose();
+    if (raw == null || !mounted) return;
+    final t = raw.trim();
+    loc.manualCost = t.isEmpty ? null : int.tryParse(t);
+    await provider.updateTrip(widget.trip);
+    if (mounted) setState(() {});
+  }
+
+  bool _hasDuplicates(List<ItinerarySlot> slots) {
+    final seen = <String>{};
+    for (final s in slots) {
+      final k = normPoiName(s.location.name);
+      if (k.isNotEmpty && !seen.add(k)) return true;
+    }
+    return false;
+  }
+
+  String _typeLabel(LocationType t) => switch (t) {
+        LocationType.attraction => '玩',
+        LocationType.restaurant => '吃',
+        LocationType.shopping => '购',
+        LocationType.hotel => '住',
+        LocationType.transport => '行',
+        LocationType.home => '家',
+        LocationType.other => '点',
+      };
+
+  Color _typeColor(LocationType t) => switch (t) {
+        LocationType.attraction => OctopusColors.primary,
+        LocationType.restaurant => const Color(0xFFF28B30),
+        LocationType.shopping => const Color(0xFFEC4899),
+        LocationType.hotel => const Color(0xFF1EB980),
+        LocationType.transport => const Color(0xFFE55D6A),
+        LocationType.home => PreviewColors.green2,
+        LocationType.other => CraftPalette.inkSub,
+      };
+
+  @override
+  Widget build(BuildContext context) {
+    final zoneSlots = _resolveCurrentSlots();
+    final hasDup = _hasDuplicates(zoneSlots);
+    final startMin = zoneSlots.isNotEmpty ? zoneSlots.first.arrival : null;
+    final endMin = zoneSlots.isNotEmpty ? zoneSlots.last.leave : null;
+    final totalMin = (startMin != null && endMin != null && endMin >= startMin)
+        ? endMin - startMin
+        : zoneSlots.fold<int>(0, (s, e) => s + (e.location.stayMinutes ?? 60));
+
+    return Scaffold(
+      backgroundColor: PreviewColors.pageBg,
+      appBar: AppBar(
+        backgroundColor: PreviewColors.navy,
+        foregroundColor: Colors.white,
+        elevation: 0,
+        title: Text(
+          '${widget.initialTitle} · 区域方案',
+          style: const TextStyle(fontSize: 17.5, fontWeight: FontWeight.w700),
+        ),
+      ),
+      body: zoneSlots.isEmpty
+          ? const Center(
+              child: Text('该区域内暂无停留点', style: TextStyle(fontSize: 15, color: PreviewColors.sub)),
+            )
+          : ListView(
+              padding: const EdgeInsets.fromLTRB(14, 14, 14, 32),
+              children: [
+                // 概览卡
+                Container(
+                  padding: const EdgeInsets.all(16),
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(color: PreviewColors.line),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Text(
+                        widget.initialTitle,
+                        style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w800, color: CraftPalette.ink),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        [
+                          if (startMin != null && endMin != null)
+                            '${formatClockMinutes(startMin)}–${formatClockMinutes(endMin)}',
+                          '共 ${formatDurationMinutes(totalMin)}',
+                          '${zoneSlots.length} 个点位',
+                        ].join(' · '),
+                        style: const TextStyle(fontSize: 13.5, color: PreviewColors.sub),
+                      ),
+                      const SizedBox(height: 12),
+                      ElevatedButton.icon(
+                        onPressed: () => _openExternal(OtaDeepLink.build(zoneSlots.first.location, OtaDeepLink.nav)),
+                        icon: const Icon(Icons.map_rounded, size: 18),
+                        label: const Text('高德导航至该区域', style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w700)),
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: const Color(0xFF1B8F5E),
+                          foregroundColor: Colors.white,
+                          elevation: 0,
+                          padding: const EdgeInsets.symmetric(vertical: 12),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+
+                if (hasDup) ...[
+                  const SizedBox(height: 12),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFFFF8E1),
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(color: const Color(0xFFF5D487)),
+                    ),
+                    child: Row(
+                      children: [
+                        const Icon(Icons.merge_rounded, size: 18, color: Color(0xFFB26A00)),
+                        const SizedBox(width: 8),
+                        const Expanded(
+                          child: Text(
+                            '发现相同店名重复安排',
+                            style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600, color: Color(0xFF7A4F01)),
+                          ),
+                        ),
+                        TextButton(
+                          onPressed: () => _deduplicateZone(zoneSlots),
+                          style: TextButton.styleFrom(
+                            foregroundColor: OctopusColors.primaryInk,
+                            backgroundColor: Colors.white,
+                            padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9)),
+                          ),
+                          child: const Text('一键合并去重', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700)),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+
+                const SizedBox(height: 16),
+                const Padding(
+                  padding: EdgeInsets.only(left: 4, bottom: 8),
+                  child: Text(
+                    '区域内游玩动线',
+                    style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: CraftPalette.ink),
+                  ),
+                ),
+
+                for (var idx = 0; idx < zoneSlots.length; idx++) ...[
+                  if (idx > 0) _buildInternalConnector(zoneSlots[idx]),
+                  _buildSubStopCard(idx + 1, zoneSlots[idx]),
+                ],
+              ],
+            ),
+    );
+  }
+
+  Widget _buildInternalConnector(ItinerarySlot slot) {
+    final edge = slot.location.transport;
+    final dur = edge?.durationMinutes ?? slot.location.transportMinutes ?? 3;
+    final label = (edge?.type == TransportType.walk || edge == null)
+        ? '区域内步行 · ${formatDurationMinutes(dur)}'
+        : '${edge.displayName} · ${formatDurationMinutes(dur)}';
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(22, 4, 0, 4),
+      child: Row(
+        children: [
+          Container(width: 2, height: 18, color: const Color(0xFFD5D9E6)),
+          const SizedBox(width: 10),
+          Text(
+            label,
+            style: const TextStyle(fontSize: 12.5, color: CraftPalette.inkSub, fontWeight: FontWeight.w500),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSubStopCard(int stepNo, ItinerarySlot slot) {
+    final loc = slot.location;
+    final color = _typeColor(loc.type);
+    final timeSpan = [
+      if (slot.arrival != null) formatClockMinutes(slot.arrival!),
+      if (slot.leave != null) formatClockMinutes(slot.leave!),
+    ].join('–');
+    final meta = <String>[
+      if (loc.stayMinutes != null && loc.stayMinutes! > 0) '停留 ${formatDurationMinutes(loc.stayMinutes!)}',
+      if (loc.openTime != null && loc.closeTime != null) '${loc.openTime}–${loc.closeTime}',
+      if (loc.cost != null && loc.cost!.trim().isNotEmpty)
+        loc.cost!.trim().startsWith('¥') ? '人均 ${loc.cost!.trim()}' : '人均 ¥${loc.cost!.trim()}',
+    ].join(' · ');
+
+    return InkWell(
+      onTap: () => _openSpotSheet(loc),
+      borderRadius: BorderRadius.circular(15),
+      child: Container(
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(15),
+          border: Border.all(color: PreviewColors.line),
+        ),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Container(
+              width: 26,
+              height: 26,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(color: color, borderRadius: BorderRadius.circular(8)),
+              child: Text(
+                '$stepNo',
+                style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w800, color: Colors.white),
+              ),
+            ),
+            const SizedBox(width: 11),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
+                        decoration: BoxDecoration(
+                          color: color.withValues(alpha: 0.12),
+                          borderRadius: BorderRadius.circular(5),
+                        ),
+                        child: Text(
+                          _typeLabel(loc.type),
+                          style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: color),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          shortSpotName(loc.name, widget.initialTitle),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontSize: 15.5, fontWeight: FontWeight.w700, color: CraftPalette.ink),
+                        ),
+                      ),
+                    ],
+                  ),
+                  if (timeSpan.isNotEmpty || meta.isNotEmpty) ...[
+                    const SizedBox(height: 5),
+                    Text(
+                      [if (timeSpan.isNotEmpty) timeSpan, if (meta.isNotEmpty) meta].join(' · '),
+                      style: const TextStyle(fontSize: 13, color: PreviewColors.sub),
+                    ),
+                  ],
+                  if (loc.experienceNote != null && loc.experienceNote!.trim().isNotEmpty) ...[
+                    const SizedBox(height: 5),
+                    Text(
+                      loc.experienceNote!.trim(),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 12.5, color: CraftPalette.inkSub),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            const Icon(Icons.chevron_right_rounded, size: 19, color: CraftPalette.inkDim),
+          ],
+        ),
+      ),
+    );
+  }
+}
