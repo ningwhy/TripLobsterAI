@@ -192,12 +192,100 @@ void main() {
       await tester.enterText(find.widgetWithText(TextField, '到达 (HH:mm)'), '12:35');
       await tester.pumpAndSettle();
 
-      await tester.tap(find.text('选定 HO1252 并更新时刻'));
+      final submitBtn = find.text('选定 HO1252 并更新时刻');
+      await tester.ensureVisible(submitBtn);
+      await tester.pumpAndSettle();
+      await tester.tap(submitBtn);
       await tester.pumpAndSettle();
 
       expect(savedNo, 'HO1252');
       expect(popped?.savedToCatalog, isTrue);
       expect(popped?.transport.durationMinutes, 140);
+    });
+
+    testWidgets('选择不同机场航班 CZ8887 时透传新起降枢纽坐标并更新航线里程', (tester) async {
+      final czList = <ScheduleOption>[
+        const ScheduleOption(
+          id: 'flight:北京:上海:CZ8887',
+          vehicle: 'flight',
+          fromCity: '北京',
+          toCity: '上海',
+          scheduleNo: 'CZ8887',
+          carrier: '南方航空',
+          depHub: '大兴',
+          arrHub: '浦东T2',
+          depHubInfo: ScheduleHubInfo(
+            name: '北京大兴国际机场',
+            shortName: '大兴',
+            city: '北京',
+            address: '北京市大兴区榆垡镇苑景路',
+            latitude: 39.5098,
+            longitude: 116.4105,
+            hubKind: 'airport',
+          ),
+          arrHubInfo: ScheduleHubInfo(
+            name: '上海浦东国际机场T2',
+            shortName: '浦东T2',
+            city: '上海',
+            address: '上海市浦东新区启航路300号',
+            latitude: 31.1516,
+            longitude: 121.8124,
+            hubKind: 'airport',
+          ),
+          distanceKm: 1048,
+          depTime: '11:30',
+          arrTime: '13:50',
+          durationMinutes: 140,
+          hubMatched: false,
+        ),
+      ];
+
+      TransportEdgeEditResult? popped;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Builder(
+              builder: (ctx) => ElevatedButton(
+                onPressed: () async {
+                  popped = await showModalBottomSheet<TransportEdgeEditResult>(
+                    context: ctx,
+                    isScrollControlled: true,
+                    builder: (_) => TransportEdgeSheet(
+                      targetLocation: mkArrHub(),
+                      previousLocation: mkDepHub(),
+                      fetcher: ({
+                        required fromCity,
+                        required toCity,
+                        required vehicle,
+                        depHub,
+                        arrHub,
+                        query,
+                      }) async =>
+                          czList,
+                    ),
+                  );
+                },
+                child: const Text('打开切机场'),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.text('打开切机场'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('将切换枢纽'), findsOneWidget);
+      await tester.tap(find.text('CZ8887'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('选定 CZ8887 并更新时刻'));
+      await tester.pumpAndSettle();
+
+      expect(popped, isNotNull);
+      expect(popped!.depHubInfo?.name, '北京大兴国际机场');
+      expect(popped!.depHubInfo?.latitude, closeTo(39.5098, 0.001));
+      expect(popped!.arrHubInfo?.name, '上海浦东国际机场T2');
+      expect(popped!.transport.distance, 1048000);
     });
   });
 }

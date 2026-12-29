@@ -5,6 +5,7 @@ import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../models/price_quote.dart';
+import '../models/schedule_option.dart';
 import '../models/trip_models.dart';
 import '../models/trip_cost.dart';
 import '../services/location_tracker_service.dart';
@@ -1324,10 +1325,14 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
 
   Future<void> _editTransportEdge(Location loc) async {
     final days = _days;
+    TripDay? targetDay;
+    var locIdx = -1;
     Location? prevLoc;
     for (final day in days) {
       final idx = day.locations.indexWhere((l) => l.id == loc.id);
       if (idx >= 0) {
+        targetDay = day;
+        locIdx = idx;
         if (idx > 0) prevLoc = day.locations[idx - 1];
         break;
       }
@@ -1354,6 +1359,31 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
     );
     if (result == null || !mounted) return;
 
+    var hubChanged = false;
+    bool applyHubInfo(Location target, ScheduleHubInfo info) {
+      final changed = target.name != info.name ||
+          (info.latitude != null && target.latitude != info.latitude) ||
+          (info.longitude != null && target.longitude != info.longitude);
+      target.name = info.name;
+      if (info.address.isNotEmpty) target.address = info.address;
+      if (info.city.isNotEmpty) target.city = info.city;
+      if (info.latitude != null) target.latitude = info.latitude;
+      if (info.longitude != null) target.longitude = info.longitude;
+      if (info.hubKind != null) target.hubKind = info.hubKind;
+      return changed;
+    }
+
+    // 同步出发枢纽（例如：首都机场 → 大兴机场）
+    if (result.depHubInfo != null &&
+        prevLoc != null &&
+        prevLoc.type == LocationType.transport) {
+      if (applyHubInfo(prevLoc, result.depHubInfo!)) hubChanged = true;
+    }
+    // 同步到达枢纽（例如：浦东机场 → 虹桥机场）
+    if (result.arrHubInfo != null && loc.type == LocationType.transport) {
+      if (applyHubInfo(loc, result.arrHubInfo!)) hubChanged = true;
+    }
+
     loc.transport = result.transport;
     if (result.bookingStatus != null) loc.bookingStatus = result.bookingStatus;
     if (result.voucherCode != null || result.bookingStatus != null) {
@@ -1378,9 +1408,29 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
         result.departureTime!.isNotEmpty) {
       prevLoc.leaveTime = result.departureTime;
       final depMin = parseClockMinutes(result.departureTime);
-      final prevArr = parseClockMinutes(prevLoc.arrivalTime);
-      if (depMin != null && prevArr != null && depMin >= prevArr) {
-        prevLoc.stayMinutes = depMin - prevArr;
+      final firstLoc = targetDay != null && targetDay.locations.isNotEmpty
+          ? targetDay.locations.first
+          : null;
+      final isPrecededByDayStart = locIdx == 2 &&
+          firstLoc != null &&
+          (firstLoc.isDayStartAnchor ||
+              (firstLoc.type == LocationType.home && (firstLoc.stayMinutes ?? 0) == 0));
+
+      if (isPrecededByDayStart) {
+        // 早晨去程航班：保留候机/候车缓冲时长，避免把 stayMinutes 错误覆写为「新起飞-旧到场」
+        final defaultStay = result.transport.type == TransportType.flight ? 120 : 60;
+        final hubStay = (prevLoc.stayMinutes != null && prevLoc.stayMinutes! > 0)
+            ? prevLoc.stayMinutes!
+            : defaultStay;
+        prevLoc.stayMinutes = hubStay;
+        if (depMin != null && depMin >= hubStay) {
+          prevLoc.arrivalTime = ElementTimelineEngine.formatHHmm(depMin - hubStay);
+        }
+      } else {
+        final prevArr = parseClockMinutes(prevLoc.arrivalTime);
+        if (depMin != null && prevArr != null && depMin >= prevArr) {
+          prevLoc.stayMinutes = depMin - prevArr;
+        }
       }
     }
 
@@ -1391,15 +1441,23 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
       _needsRecalc = true;
       _anchor.markDirty();
     });
+
     final no = result.transport.flightNumber;
-    final catalogHint = result.savedToCatalog ? '（已同步存入航班库）' : '';
+    final catalogHint = result.savedToCatalog ? '（已存入航班库）' : '';
+    if (result.isLocked || hubChanged) {
+      final hubText = (hubChanged && prevLoc != null)
+          ? '已切换至 ${prevLoc.name} → ${loc.name}（${no ?? '班次'}）$catalogHint'
+          : '已选定 ${no ?? '班次'} ${result.departureTime ?? ''}→${result.arrivalTime ?? ''}$catalogHint';
+      await _recalcSchedule(
+        successPrefix: '$hubText，已重算前后交通与时刻',
+        fallbackMessage: '$hubText，请手动重算前后交通时刻',
+      );
+      return;
+    }
+
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
-        content: Text(
-          result.isLocked
-              ? '已选定 ${no ?? '班次'} ${result.departureTime ?? ''}→${result.arrivalTime ?? ''}$catalogHint'
-              : '已更新到达「${loc.name}」的交通方式',
-        ),
+        content: Text('已更新到达「${loc.name}」的交通方式'),
         action: SnackBarAction(label: '重算后续时刻', onPressed: _recalcSchedule),
       ),
     );
@@ -2032,7 +2090,7 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
     );
   }
 
-  Future<void> _recalcSchedule() async {
+  Future<void> _recalcSchedule({String? successPrefix, String? fallbackMessage}) async {
     if (_recalculating) return;
     setState(() => _recalculating = true);
     try {
@@ -2045,17 +2103,19 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
         _needsRecalc = false;
         _anchor.markDirty();
       });
+      final base = successPrefix ?? '已重算全行程交通耗时与到达时刻';
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text(
-            warnings.isEmpty ? '已重算全行程交通耗时与到达时刻' : '已重算：${warnings.first}',
-          ),
+          content: Text(warnings.isEmpty ? base : '$base · ${warnings.first}'),
         ),
       );
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('重算失败：$e')),
+        SnackBar(
+          content: Text(fallbackMessage ?? '重算失败：$e'),
+          action: SnackBarAction(label: '重试重算', onPressed: _recalcSchedule),
+        ),
       );
     } finally {
       if (mounted) setState(() => _recalculating = false);

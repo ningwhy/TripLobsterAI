@@ -925,14 +925,110 @@ export async function recalcTrip(input, { travelFn = null } = {}) {
         }
       }
     }
+    const locs = day.locations;
+    const isFixedIntercity = (l) =>
+      l?.type === 'transport' &&
+      l.transport?.scope === 'intercity' &&
+      l.transport?.isFixed === true &&
+      toMin(l.transport?.departureTime) !== null &&
+      toMin(l.transport?.arrivalTime) !== null;
+
     let prev = null;
-    for (const loc of day.locations) {
-      // 跨城枢纽块不动（若用户已锁定真实班次 arrivalTime，以它作为后续顺推新锚点）
+    for (let idx = 0; idx < locs.length; idx++) {
+      const loc = locs[idx];
+
+      // 跨城出发枢纽（通过下一节点是否为已锁定跨城班次识别，兼容客户端不回传 _intercity）
+      if (loc.type === 'transport' && idx + 1 < locs.length && isFixedIntercity(locs[idx + 1])) {
+        const arrHub = locs[idx + 1];
+        const depMin = toMin(arrHub.transport.departureTime);
+        const veh = arrHub.transport.type;
+        const defaultPrep = veh === 'flight' ? 120 : 60;
+        const minPrep = veh === 'flight' ? 45 : 20;
+        const segToHub = prev ? await doTravel(prev, loc) : null;
+        const isDayStartZero =
+          idx === 1 &&
+          prev &&
+          (prev.boundaryRole === 'dayStart' || prev.type === 'home') &&
+          (parseInt(prev.stayMinutes, 10) || 0) === 0;
+
+        if (isDayStartZero) {
+          // Case A：出发前一站是零停留的家/酒店镜像起点 → 以起飞/发车时刻倒推起点出发时间
+          const hubStay = Math.max(minPrep, parseInt(loc.stayMinutes, 10) || defaultPrep);
+          if (segToHub) {
+            const travelMin = segToHub.minutes;
+            const rawStart = depMin - hubStay - travelMin;
+            const minFloor = depMin - travelMin < 240 ? Math.max(0, depMin - travelMin) : 240;
+            const startMin = Math.max(minFloor, rawStart);
+            prev.arrivalTime = fmt(startMin);
+            prev.leaveTime = fmt(startMin);
+            prev.stayMinutes = 0;
+            const actualHubArr = startMin + travelMin;
+            loc.transportMinutes = travelMin;
+            loc.transportMode = mode;
+            loc.transport = buildEdgeTransport(segToHub, startMin, actualHubArr, loc.transport);
+            loc.arrivalTime = fmt(actualHubArr);
+            loc.leaveTime = fmt(depMin);
+            const remain = Math.max(0, depMin - actualHubArr);
+            loc.stayMinutes = remain;
+            if (remain < minPrep) {
+              warnings.push(`「${loc.name}」候乘仅剩 ${remain} 分钟，建议提前出发或改选更晚班次`);
+            }
+          } else {
+            loc.leaveTime = fmt(depMin);
+            loc.arrivalTime = fmt(Math.max(0, depMin - hubStay));
+            loc.stayMinutes = hubStay;
+            warnings.push(`「${loc.name}」缺少坐标，未能重算与前一站的交通时间`);
+          }
+        } else if (prev) {
+          // Case B：前一站是已游玩站点 → 正推到达枢纽时刻，枢纽吸收候乘弹性并提示赶车风险
+          const prevLeave = toMin(prev.leaveTime);
+          if (segToHub && prevLeave !== null) {
+            const travelMin = segToHub.minutes;
+            const actualHubArr = prevLeave + travelMin;
+            loc.transportMinutes = travelMin;
+            loc.transportMode = mode;
+            loc.transport = buildEdgeTransport(segToHub, prevLeave, actualHubArr, loc.transport);
+            loc.arrivalTime = fmt(actualHubArr);
+            loc.leaveTime = fmt(depMin);
+            loc.stayMinutes = Math.max(0, depMin - actualHubArr);
+            if (actualHubArr > depMin) {
+              warnings.push(`按当前节奏预计 ${fmt(actualHubArr)} 才到「${loc.name}」，晚于班次出发 ${fmt(depMin)}，建议压缩前站停留或改选更晚班次`);
+            } else if (depMin - actualHubArr < minPrep) {
+              warnings.push(`到达「${loc.name}」后仅剩 ${depMin - actualHubArr} 分钟候乘，建议压缩前站停留`);
+            }
+          } else {
+            loc.leaveTime = fmt(depMin);
+            if (!segToHub) warnings.push(`「${loc.name}」缺少坐标，未能重算与前一站的交通时间`);
+          }
+        } else {
+          // Case C：枢纽位于当天首站（无前驱节点）
+          const hubStay = Math.max(minPrep, parseInt(loc.stayMinutes, 10) || defaultPrep);
+          loc.leaveTime = fmt(depMin);
+          loc.arrivalTime = fmt(Math.max(0, depMin - hubStay));
+          loc.stayMinutes = hubStay;
+        }
+        prev = loc;
+        continue;
+      }
+
+      // 跨城到达枢纽块不动（若用户已锁定真实班次 arrivalTime，以它作为后续顺推新锚点并更新直线距离）
       if (loc.type === 'transport' && (loc._intercity || loc.transport?.scope === 'intercity')) {
         if (loc.transport?.isFixed === true && loc.transport?.arrivalTime) {
           const stay = Math.max(15, parseInt(loc.stayMinutes, 10) || 45);
           loc.arrivalTime = loc.transport.arrivalTime;
           loc.leaveTime = fmt(toMin(loc.arrivalTime) + stay);
+          loc.stayMinutes = stay;
+          if (
+            prev &&
+            [prev.latitude, prev.longitude, loc.latitude, loc.longitude].every(Number.isFinite)
+          ) {
+            loc.transport.distance = Math.round(
+              haversineKm(
+                { lat: prev.latitude, lng: prev.longitude },
+                { lat: loc.latitude, lng: loc.longitude },
+              ) * 1000,
+            );
+          }
         }
         prev = loc;
         continue;

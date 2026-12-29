@@ -154,5 +154,118 @@ const aLocs = anchorRecalc.trip.days[0].locations;
 check('班次锚 重算不撼动枢纽固定时间', aLocs[0].arrivalTime === '11:02' && aLocs[0].leaveTime === '12:02', `${aLocs[0].arrivalTime}-${aLocs[0].leaveTime}`);
 check('班次锚 后段从锚顺推', aLocs[1].arrivalTime === '12:42', aLocs[1].arrivalTime);
 
+// ---------- 7. 航班起降机场变更双向重算（前段倒推起点 + 后段顺推景点） ----------
+const coordTravel = async (from, to) => {
+  // 家 → 大兴机场：80 分钟；其余组合按目标/起点区分真实差异
+  if (from.name === '家' && to.name.includes('大兴')) return { minutes: 80, km: 56, mode: 'drive' };
+  if (from.name === '家' && to.name.includes('首都')) return { minutes: 40, km: 28, mode: 'drive' };
+  if (from.name.includes('虹桥') && to.name === '迪士尼小镇') return { minutes: 65, km: 44, mode: 'drive' };
+  if (from.name.includes('浦东') && to.name === '迪士尼小镇') return { minutes: 25, km: 21, mode: 'drive' };
+  if (from.name === '景点A' && to.name.includes('虹桥')) return { minutes: 50, km: 25, mode: 'drive' };
+  if (from.name.includes('大兴') && to.name === '家') return { minutes: 75, km: 55, mode: 'drive' };
+  return { minutes: 35, km: 20, mode: 'drive' };
+};
+
+// 场景1：去程切换为 大兴 → 虹桥T2 (CZ8887 11:30→13:50)
+const outboundSwitchTrip = {
+  trip: {
+    tripMode: 'pureTransit',
+    days: [{
+      date: '2026-10-01', dayNumber: 1,
+      locations: [
+        { name: '家', type: 'home', boundaryRole: 'dayStart', latitude: 39.90, longitude: 116.40, stayMinutes: 0, arrivalTime: '06:50', leaveTime: '06:50' },
+        { name: '北京大兴国际机场', type: 'transport', hubKind: 'airport', latitude: 39.5098, longitude: 116.4105, stayMinutes: 120, arrivalTime: '07:30', leaveTime: '09:30' },
+        {
+          name: '上海虹桥国际机场T2', type: 'transport', hubKind: 'airport', latitude: 31.1945, longitude: 121.3269, stayMinutes: 45,
+          arrivalTime: '13:50', leaveTime: '14:35',
+          transport: { type: 'flight', scope: 'intercity', flightNumber: 'CZ8887', departureTime: '11:30', arrivalTime: '13:50', durationMinutes: 140, isFixed: true },
+        },
+        { name: '迪士尼小镇', type: 'attraction', latitude: 31.1440, longitude: 121.6620, stayMinutes: 120, arrivalTime: '15:00', leaveTime: '17:00' },
+      ],
+    }],
+  },
+};
+const outRes = await recalcTrip(outboundSwitchTrip, { travelFn: coordTravel });
+const outLocs = outRes.trip.days[0].locations;
+// 11:30 - 120(候机) - 80(车程到大兴) = 08:10
+check(
+  '机场变更/去程 家出发时刻按大兴车程倒推为 08:10',
+  outLocs[0].arrivalTime === '08:10' && outLocs[0].leaveTime === '08:10',
+  `${outLocs[0].arrivalTime}/${outLocs[0].leaveTime}`,
+);
+check(
+  '机场变更/去程 家→大兴段更新为80分且大兴09:30到11:30走',
+  outLocs[1].transportMinutes === 80 && outLocs[1].transport?.durationMinutes === 80 && outLocs[1].arrivalTime === '09:30' && outLocs[1].leaveTime === '11:30',
+  `dur=${outLocs[1].transportMinutes} arr=${outLocs[1].arrivalTime} leave=${outLocs[1].leaveTime}`,
+);
+check(
+  '机场变更/去程 到达枢纽虹桥T2锁定13:50并更新跨城直线距离',
+  outLocs[2].arrivalTime === '13:50' && outLocs[2].leaveTime === '14:35' && outLocs[2].transport?.distance > 900000,
+  `arr=${outLocs[2].arrivalTime} leave=${outLocs[2].leaveTime} dist=${outLocs[2].transport?.distance}`,
+);
+// 14:35 + 65(虹桥→迪士尼) = 15:40
+check(
+  '机场变更/去程 虹桥T2→迪士尼小镇重算为65分(15:40到)',
+  outLocs[3].transportMinutes === 65 && outLocs[3].arrivalTime === '15:40' && outLocs[3].leaveTime === '17:40',
+  `dur=${outLocs[3].transportMinutes} arr=${outLocs[3].arrivalTime} leave=${outLocs[3].leaveTime}`,
+);
+
+// 场景2：返程（前站为景点）正推至虹桥T2并吸收弹性缓冲 + 落地大兴后重算回家
+const returnSwitchTrip = {
+  trip: {
+    tripMode: 'pureTransit',
+    days: [{
+      date: '2026-10-05', dayNumber: 5,
+      locations: [
+        { name: '景点A', type: 'attraction', latitude: 31.23, longitude: 121.49, stayMinutes: 120, arrivalTime: '09:00', leaveTime: '11:00' },
+        { name: '上海虹桥国际机场T2', type: 'transport', hubKind: 'airport', latitude: 31.1945, longitude: 121.3269, stayMinutes: 120, arrivalTime: '12:00', leaveTime: '14:00' },
+        {
+          name: '北京大兴国际机场', type: 'transport', hubKind: 'airport', latitude: 39.5098, longitude: 116.4105, stayMinutes: 45,
+          arrivalTime: '16:20', leaveTime: '17:05',
+          transport: { type: 'flight', scope: 'intercity', flightNumber: 'CA1502', departureTime: '14:00', arrivalTime: '16:20', durationMinutes: 140, isFixed: true },
+        },
+        { name: '家', type: 'home', boundaryRole: 'tripEnd', latitude: 39.90, longitude: 116.40, stayMinutes: 0, arrivalTime: '17:45', leaveTime: '17:45' },
+      ],
+    }],
+  },
+};
+const retRes = await recalcTrip(returnSwitchTrip, { travelFn: coordTravel });
+const retLocs = retRes.trip.days[0].locations;
+check(
+  '机场变更/返程 景点A→虹桥T2重算50分并由机场吸收候乘缓冲',
+  retLocs[1].transportMinutes === 50 && retLocs[1].arrivalTime === '11:50' && retLocs[1].leaveTime === '14:00' && retLocs[1].stayMinutes === 130,
+  `dur=${retLocs[1].transportMinutes} arr=${retLocs[1].arrivalTime} leave=${retLocs[1].leaveTime} stay=${retLocs[1].stayMinutes}`,
+);
+check(
+  '机场变更/返程 大兴→家重算75分(17:05→18:20)',
+  retLocs[3].transportMinutes === 75 && retLocs[3].arrivalTime === '18:20',
+  `dur=${retLocs[3].transportMinutes} arr=${retLocs[3].arrivalTime}`,
+);
+
+// 场景3：返程前站离开太晚导致候乘不足45分钟 → 发出风险提示
+const tightTrip = {
+  trip: {
+    tripMode: 'pureTransit',
+    days: [{
+      date: '2026-10-05', dayNumber: 5,
+      locations: [
+        { name: '景点A', type: 'attraction', latitude: 31.23, longitude: 121.49, stayMinutes: 120, arrivalTime: '10:40', leaveTime: '12:40' },
+        { name: '上海虹桥国际机场T2', type: 'transport', hubKind: 'airport', latitude: 31.1945, longitude: 121.3269, stayMinutes: 60, arrivalTime: '13:00', leaveTime: '14:00' },
+        {
+          name: '北京大兴国际机场', type: 'transport', hubKind: 'airport', latitude: 39.5098, longitude: 116.4105, stayMinutes: 45,
+          arrivalTime: '16:20', leaveTime: '17:05',
+          transport: { type: 'flight', scope: 'intercity', flightNumber: 'CA1502', departureTime: '14:00', arrivalTime: '16:20', durationMinutes: 140, isFixed: true },
+        },
+      ],
+    }],
+  },
+};
+const tightRes = await recalcTrip(tightTrip, { travelFn: coordTravel });
+check(
+  '机场变更/赶车风险 候乘不足45分时发出提示',
+  tightRes.warnings.some((w) => w.includes('上海虹桥国际机场T2') && w.includes('候乘')),
+  tightRes.warnings.join(' | '),
+);
+
 console.log(failed ? `\n${failed} test(s) FAILED` : '\nALL TESTS PASSED');
 process.exit(failed ? 1 : 0);

@@ -2,8 +2,11 @@
 //
 // 用途：
 //   1. 「编辑交通线」弹窗打开时，按 from→to + vehicle + 当前机场/车站关键词返回可选班次与预计时刻；
-//   2. 用户手动录入的新航班/车次可一键写入本表（source='user'），下次规划/选班直接可选；
-//   3. 种子数据使用 INSERT OR IGNORE 幂等灌库，绝不覆盖用户手动修订过的班次。
+//   2. 每条班次附带出发/到达交通枢纽的标准全称与 GCJ-02 坐标（depHubInfo / arrHubInfo / distanceKm），
+//      切换航班/车次时可直接联动更新前后两个枢纽节点并触发高德实时重算；
+//   3. 用户手动录入的新航班/车次可一键写入本表（source='user'），下次规划/选班直接可选；
+//   4. 种子数据使用 INSERT OR IGNORE 幂等灌库，绝不覆盖用户手动修订过的班次。
+import { haversineKm, queryPois, normalizePoi } from './planner.js';
 
 const ALLOWED_VEHICLES = new Set(['flight', 'highSpeedTrain', 'train', 'bus', 'ship']);
 const HHMM_RE = /^([01]\d|2[0-3]):([0-5]\d)$/;
@@ -53,6 +56,197 @@ function extractHubKeyword(hubName = '') {
     if (s.includes(kw)) return kw;
   }
   return s.replace(/(国际机场|机场|火车站|高铁站|站|T\d+)$/g, '').trim();
+}
+
+// ---------------------------------------------------------------------------
+// 标准交通枢纽地理目录（GCJ-02 坐标，与高德地图坐标系一致）
+// ---------------------------------------------------------------------------
+const AIRPORT_GEO_CATALOG = {
+  首都: { baseName: '北京首都国际机场', city: '北京', address: '北京市顺义区首都机场路', latitude: 40.0799, longitude: 116.6031, hubKind: 'airport', terminals: { T2: { latitude: 40.0799, longitude: 116.5889 }, T3: { latitude: 40.0566, longitude: 116.6143 } } },
+  大兴: { baseName: '北京大兴国际机场', city: '北京', address: '北京市大兴区榆垡镇苑景路', latitude: 39.5098, longitude: 116.4105, hubKind: 'airport' },
+  浦东: { baseName: '上海浦东国际机场', city: '上海', address: '上海市浦东新区启航路300号', latitude: 31.1443, longitude: 121.8083, hubKind: 'airport', terminals: { T1: { latitude: 31.1517, longitude: 121.8012 }, T2: { latitude: 31.1516, longitude: 121.8124 } } },
+  虹桥: { baseName: '上海虹桥国际机场', city: '上海', address: '上海市长宁区虹桥路2550号', latitude: 31.1979, longitude: 121.3363, hubKind: 'airport', terminals: { T1: { latitude: 31.1979, longitude: 121.3468 }, T2: { latitude: 31.1945, longitude: 121.3269 } } },
+  白云: { baseName: '广州白云国际机场', city: '广州', address: '广州市花都区机场大道', latitude: 23.3924, longitude: 113.2988, hubKind: 'airport' },
+  宝安: { baseName: '深圳宝安国际机场', city: '深圳', address: '深圳市宝安区领航一路', latitude: 22.6393, longitude: 113.8107, hubKind: 'airport' },
+  天府: { baseName: '成都天府国际机场', city: '成都', address: '成都市简阳市芦葭镇空港大道', latitude: 30.3125, longitude: 104.4413, hubKind: 'airport' },
+  双流: { baseName: '成都双流国际机场', city: '成都', address: '成都市双流区机场路', latitude: 30.5785, longitude: 103.9471, hubKind: 'airport' },
+  萧山: { baseName: '杭州萧山国际机场', city: '杭州', address: '杭州市萧山区空港大道', latitude: 30.2295, longitude: 120.4344, hubKind: 'airport' },
+  咸阳: { baseName: '西安咸阳国际机场', city: '西安', address: '咸阳市渭城区底张街道', latitude: 34.4471, longitude: 108.7516, hubKind: 'airport' },
+  凤凰: { baseName: '三亚凤凰国际机场', city: '三亚', address: '三亚市天涯区凤凰路', latitude: 18.3029, longitude: 109.4123, hubKind: 'airport' },
+  高崎: { baseName: '厦门高崎国际机场', city: '厦门', address: '厦门市湖里区翔云一路', latitude: 24.5440, longitude: 118.1277, hubKind: 'airport' },
+  胶东: { baseName: '青岛胶东国际机场', city: '青岛', address: '青岛市胶州市胶东街道', latitude: 36.3661, longitude: 120.0885, hubKind: 'airport' },
+  江北: { baseName: '重庆江北国际机场', city: '重庆', address: '重庆市渝北区机场路', latitude: 29.7192, longitude: 106.6417, hubKind: 'airport' },
+  美兰: { baseName: '海口美兰国际机场', city: '海口', address: '海口市美兰区灵山镇美兰机场路', latitude: 19.9349, longitude: 110.4590, hubKind: 'airport' },
+  黄花: { baseName: '长沙黄花国际机场', city: '长沙', address: '长沙市长沙县黄花镇机场大道', latitude: 28.1892, longitude: 113.2196, hubKind: 'airport' },
+  长水: { baseName: '昆明长水国际机场', city: '昆明', address: '昆明市官渡区大板桥街道长水村', latitude: 25.1019, longitude: 102.9292, hubKind: 'airport' },
+  新郑: { baseName: '郑州新郑国际机场', city: '郑州', address: '郑州市新郑市迎宾大道', latitude: 34.5197, longitude: 113.8409, hubKind: 'airport' },
+  遥墙: { baseName: '济南遥墙国际机场', city: '济南', address: '济南市历城区遥墙街道机场路', latitude: 36.8572, longitude: 117.2160, hubKind: 'airport' },
+  禄口: { baseName: '南京禄口国际机场', city: '南京', address: '南京市江宁区禄口街道迎宾路', latitude: 31.7420, longitude: 118.8620, hubKind: 'airport' },
+  周水子: { baseName: '大连周水子国际机场', city: '大连', address: '大连市甘井子区迎客路100号', latitude: 38.9657, longitude: 121.5386, hubKind: 'airport' },
+  太平: { baseName: '哈尔滨太平国际机场', city: '哈尔滨', address: '哈尔滨市道里区太平镇迎宾一路', latitude: 45.6234, longitude: 126.2503, hubKind: 'airport' },
+  龙嘉: { baseName: '长春龙嘉国际机场', city: '长春', address: '长春市九台区龙嘉街道', latitude: 43.9962, longitude: 125.6850, hubKind: 'airport' },
+};
+
+const STATION_GEO_CATALOG = {
+  北京南: { baseName: '北京南站', city: '北京', address: '北京市丰台区永外大街车站路12号', latitude: 39.8651, longitude: 116.3789, hubKind: 'station' },
+  北京西: { baseName: '北京西站', city: '北京', address: '北京市丰台区莲花池东路118号', latitude: 39.8949, longitude: 116.3220, hubKind: 'station' },
+  北京朝阳: { baseName: '北京朝阳站', city: '北京', address: '北京市朝阳区姚家园北街', latitude: 39.9445, longitude: 116.5067, hubKind: 'station' },
+  上海虹桥: { baseName: '上海虹桥站', city: '上海', address: '上海市闵行区申贵路1500号', latitude: 31.1941, longitude: 121.3204, hubKind: 'station' },
+  上海南: { baseName: '上海南站', city: '上海', address: '上海市徐汇区沪闵路9001号', latitude: 31.1544, longitude: 121.4293, hubKind: 'station' },
+  上海: { baseName: '上海站', city: '上海', address: '上海市静安区秣陵路303号', latitude: 31.2495, longitude: 121.4557, hubKind: 'station' },
+  杭州东: { baseName: '杭州东站', city: '杭州', address: '杭州市上城区天城路1号', latitude: 30.2909, longitude: 120.2127, hubKind: 'station' },
+  苏州: { baseName: '苏州站', city: '苏州', address: '苏州市姑苏区苏站路27号', latitude: 31.3304, longitude: 120.6108, hubKind: 'station' },
+  广州南: { baseName: '广州南站', city: '广州', address: '广州市番禺区石壁街道南站北路', latitude: 22.9891, longitude: 113.2693, hubKind: 'station' },
+  深圳北: { baseName: '深圳北站', city: '深圳', address: '深圳市龙华区致远中路28号', latitude: 22.6098, longitude: 114.0294, hubKind: 'station' },
+  成都东: { baseName: '成都东站', city: '成都', address: '成都市成华区邛崃山路333号', latitude: 30.6299, longitude: 104.1415, hubKind: 'station' },
+  西安北: { baseName: '西安北站', city: '西安', address: '西安市未央区元朔路', latitude: 34.3767, longitude: 108.9388, hubKind: 'station' },
+  重庆北: { baseName: '重庆北站', city: '重庆', address: '重庆市渝北区昆仑大道51号', latitude: 29.6098, longitude: 106.5504, hubKind: 'station' },
+  重庆西: { baseName: '重庆西站', city: '重庆', address: '重庆市沙坪坝区凤中路168号', latitude: 29.4981, longitude: 106.4375, hubKind: 'station' },
+  厦门北: { baseName: '厦门北站', city: '厦门', address: '厦门市集美区岩通路', latitude: 24.6368, longitude: 118.0740, hubKind: 'station' },
+  青岛北: { baseName: '青岛北站', city: '青岛', address: '青岛市李沧区静乐路1号', latitude: 36.1695, longitude: 120.3746, hubKind: 'station' },
+  青岛站: { baseName: '青岛站', city: '青岛', address: '青岛市市南区泰安路2号', latitude: 36.0643, longitude: 120.3125, hubKind: 'station' },
+};
+
+const AIRPORT_KEYS = Object.keys(AIRPORT_GEO_CATALOG).sort((a, b) => b.length - a.length);
+const STATION_KEYS = Object.keys(STATION_GEO_CATALOG).sort((a, b) => b.length - a.length);
+
+export function resolveHubInfo(hubShort, city = '', vehicle = 'flight') {
+  const raw = String(hubShort || '').trim();
+  if (!raw) return null;
+
+  const isFlight = vehicle === 'flight';
+  const isTrain = vehicle === 'highSpeedTrain' || vehicle === 'train';
+  const looksLikeStation = !isFlight && (isTrain || raw.includes('站') || raw === '上海' || raw === '苏州');
+
+  // 优先按交通工具区分（关键消歧：虹桥在航班中为上海虹桥国际机场，在高铁中为上海虹桥站）
+  if (looksLikeStation) {
+    // 精确匹配（避免 '上海虹桥' 误命中 '上海'）
+    for (const k of STATION_KEYS) {
+      if (raw === k || raw === `${k}站` || (raw.includes(k) && k !== '上海' && k !== '苏州')) {
+        const entry = STATION_GEO_CATALOG[k];
+        return {
+          name: entry.baseName,
+          shortName: raw,
+          city: entry.city || cleanCity(city),
+          address: entry.address,
+          latitude: entry.latitude,
+          longitude: entry.longitude,
+          hubKind: 'station',
+        };
+      }
+    }
+    if (raw.includes('虹桥')) {
+      const entry = STATION_GEO_CATALOG['上海虹桥'];
+      return {
+        name: entry.baseName,
+        shortName: raw,
+        city: entry.city || cleanCity(city),
+        address: entry.address,
+        latitude: entry.latitude,
+        longitude: entry.longitude,
+        hubKind: 'station',
+      };
+    }
+    return null;
+  }
+
+  for (const k of AIRPORT_KEYS) {
+    if (raw.includes(k)) {
+      const entry = AIRPORT_GEO_CATALOG[k];
+      const termMatch = raw.match(/(T\d+)$/i);
+      const terminal = termMatch ? termMatch[1].toUpperCase() : '';
+      const termCoord = terminal && entry.terminals?.[terminal];
+      return {
+        name: terminal ? `${entry.baseName}${terminal}` : entry.baseName,
+        shortName: raw,
+        city: entry.city || cleanCity(city),
+        address: entry.address,
+        latitude: termCoord ? termCoord.latitude : entry.latitude,
+        longitude: termCoord ? termCoord.longitude : entry.longitude,
+        hubKind: 'airport',
+      };
+    }
+  }
+
+  // 非航班/非铁路或未在机场表命中时兜底查车站表
+  if (!isFlight) {
+    for (const k of STATION_KEYS) {
+      if (raw === k || raw === `${k}站` || raw.includes(k)) {
+        const entry = STATION_GEO_CATALOG[k];
+        return {
+          name: entry.baseName,
+          shortName: raw,
+          city: entry.city || cleanCity(city),
+          address: entry.address,
+          latitude: entry.latitude,
+          longitude: entry.longitude,
+          hubKind: 'station',
+        };
+      }
+    }
+  }
+
+  return null;
+}
+
+function computeDistanceKm(depHubInfo, arrHubInfo) {
+  if (!depHubInfo || !arrHubInfo) return null;
+  if (![depHubInfo.latitude, depHubInfo.longitude, arrHubInfo.latitude, arrHubInfo.longitude].every(Number.isFinite)) {
+    return null;
+  }
+  const km = haversineKm(
+    { lat: depHubInfo.latitude, lng: depHubInfo.longitude },
+    { lat: arrHubInfo.latitude, lng: arrHubInfo.longitude },
+  );
+  return Number.isFinite(km) && km > 0 ? Math.round(km) : null;
+}
+
+async function lookupHubViaAmap(hubName, city, vehicle) {
+  const name = String(hubName || '').trim();
+  if (!name) return null;
+  try {
+    const types = vehicle === 'flight' ? '150100' : '150200';
+    const raw = await queryPois(cleanCity(city), { keywords: name, types }, 1);
+    const poi = raw.map(normalizePoi).filter(Boolean)[0];
+    if (!poi || !Number.isFinite(poi.lat) || !Number.isFinite(poi.lng)) return null;
+    return {
+      name: poi.name || name,
+      shortName: name,
+      city: cleanCity(city),
+      address: poi.address || '',
+      latitude: poi.lat,
+      longitude: poi.lng,
+      hubKind: vehicle === 'flight' ? 'airport' : 'station',
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function enrichScheduleHubsAsync(schedule) {
+  if (!schedule) return schedule;
+  const tasks = [];
+  if (!schedule.depHubInfo && schedule.depHub) {
+    tasks.push(
+      lookupHubViaAmap(schedule.depHub, schedule.fromCity, schedule.vehicle).then((info) => {
+        if (info) schedule.depHubInfo = info;
+      }),
+    );
+  }
+  if (!schedule.arrHubInfo && schedule.arrHub) {
+    tasks.push(
+      lookupHubViaAmap(schedule.arrHub, schedule.toCity, schedule.vehicle).then((info) => {
+        if (info) schedule.arrHubInfo = info;
+      }),
+    );
+  }
+  if (tasks.length > 0) {
+    await Promise.all(tasks);
+    if (schedule.distanceKm == null) {
+      schedule.distanceKm = computeDistanceKm(schedule.depHubInfo, schedule.arrHubInfo);
+    }
+  }
+  return schedule;
 }
 
 // ---------------------------------------------------------------------------
@@ -264,6 +458,9 @@ function mapRow(row, depKw = '', arrKw = '') {
   const matchDep = !depKw || depHub.includes(depKw);
   const matchArr = !arrKw || arrHub.includes(arrKw);
   const hubMatched = Boolean((depKw || arrKw) && matchDep && matchArr);
+  const depHubInfo = resolveHubInfo(depHub, row.from_city, row.vehicle);
+  const arrHubInfo = resolveHubInfo(arrHub, row.to_city, row.vehicle);
+  const distanceKm = computeDistanceKm(depHubInfo, arrHubInfo);
   return {
     id: row.id,
     vehicle: row.vehicle,
@@ -273,6 +470,9 @@ function mapRow(row, depKw = '', arrKw = '') {
     carrier: row.carrier || '',
     depHub,
     arrHub,
+    depHubInfo,
+    arrHubInfo,
+    distanceKm,
     depTime: row.dep_time,
     arrTime: row.arr_time,
     durationMinutes: row.duration_minutes,
@@ -421,9 +621,10 @@ export function registerScheduleRoutes(app, db) {
     } catch (e) { next(e); }
   });
 
-  app.post('/api/schedules', (req, res, next) => {
+  app.post('/api/schedules', async (req, res, next) => {
     try {
       const schedule = upsertSchedule(db, req.body || {});
+      await enrichScheduleHubsAsync(schedule);
       res.status(201).json({ schedule });
     } catch (e) { next(e); }
   });

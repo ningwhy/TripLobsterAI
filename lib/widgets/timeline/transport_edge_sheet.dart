@@ -16,6 +16,8 @@ class TransportEdgeEditResult {
   final Transport transport;
   final String? departureTime;
   final String? arrivalTime;
+  final ScheduleHubInfo? depHubInfo;
+  final ScheduleHubInfo? arrHubInfo;
   final bool isLocked;
   final bool savedToCatalog;
   final String? bookingStatus;
@@ -25,6 +27,8 @@ class TransportEdgeEditResult {
     required this.transport,
     this.departureTime,
     this.arrivalTime,
+    this.depHubInfo,
+    this.arrHubInfo,
     this.isLocked = false,
     this.savedToCatalog = false,
     this.bookingStatus,
@@ -105,6 +109,8 @@ class _TransportEdgeSheetState extends State<TransportEdgeSheet> {
   late final TextEditingController _searchCtrl;
   late final TextEditingController _noCtrl;
   late final TextEditingController _carrierCtrl;
+  late final TextEditingController _depHubCtrl;
+  late final TextEditingController _arrHubCtrl;
   late final TextEditingController _depCtrl;
   late final TextEditingController _arrCtrl;
   late final TextEditingController _durCtrl;
@@ -113,6 +119,7 @@ class _TransportEdgeSheetState extends State<TransportEdgeSheet> {
 
   List<ScheduleOption> _options = const [];
   String? _selectedScheduleId;
+  ScheduleOption? _selectedOption;
   bool _loadingSchedules = false;
   bool _loadFailed = false;
   bool _showManualForm = false;
@@ -156,6 +163,8 @@ class _TransportEdgeSheetState extends State<TransportEdgeSheet> {
     _searchCtrl = TextEditingController();
     _noCtrl = TextEditingController(text: existing?.flightNumber ?? '');
     _carrierCtrl = TextEditingController();
+    _depHubCtrl = TextEditingController(text: _depHub);
+    _arrHubCtrl = TextEditingController(text: _arrHub);
     _depCtrl = TextEditingController(text: existing?.departureTime ?? '');
     _arrCtrl = TextEditingController(text: existing?.arrivalTime ?? '');
     _durCtrl = TextEditingController(
@@ -175,6 +184,8 @@ class _TransportEdgeSheetState extends State<TransportEdgeSheet> {
     _searchCtrl.dispose();
     _noCtrl.dispose();
     _carrierCtrl.dispose();
+    _depHubCtrl.dispose();
+    _arrHubCtrl.dispose();
     _depCtrl.dispose();
     _arrCtrl.dispose();
     _durCtrl.dispose();
@@ -208,11 +219,11 @@ class _TransportEdgeSheetState extends State<TransportEdgeSheet> {
       );
       if (!mounted) return;
       final existingNo = _noCtrl.text.trim().toUpperCase();
-      String? matchedId;
+      ScheduleOption? matchedOpt;
       if (existingNo.isNotEmpty) {
         for (final item in list) {
           if (item.scheduleNo.toUpperCase() == existingNo) {
-            matchedId = item.id;
+            matchedOpt = item;
             break;
           }
         }
@@ -220,7 +231,8 @@ class _TransportEdgeSheetState extends State<TransportEdgeSheet> {
       setState(() {
         _options = list;
         _loadingSchedules = false;
-        _selectedScheduleId = matchedId;
+        _selectedScheduleId = matchedOpt?.id;
+        _selectedOption = matchedOpt;
         if (list.isEmpty && _searchCtrl.text.trim().isEmpty) {
           _showManualForm = true;
         }
@@ -245,8 +257,11 @@ class _TransportEdgeSheetState extends State<TransportEdgeSheet> {
     CraftSfx.play(CraftSoundCue.toggle);
     setState(() {
       _selectedScheduleId = opt.id;
+      _selectedOption = opt;
       _noCtrl.text = opt.scheduleNo;
       _carrierCtrl.text = opt.carrier;
+      _depHubCtrl.text = opt.depHubInfo?.name ?? opt.depHub;
+      _arrHubCtrl.text = opt.arrHubInfo?.name ?? opt.arrHub;
       _depCtrl.text = opt.depTime;
       _arrCtrl.text = opt.arrTime;
       _formError = null;
@@ -280,6 +295,9 @@ class _TransportEdgeSheetState extends State<TransportEdgeSheet> {
     }
 
     var savedToCatalog = false;
+    ScheduleOption? savedOption;
+    final depHubInput = _depHubCtrl.text.trim();
+    final arrHubInput = _arrHubCtrl.text.trim();
     final shouldPersistCatalog = isInter &&
         _showManualForm &&
         _saveToCatalog &&
@@ -296,7 +314,7 @@ class _TransportEdgeSheetState extends State<TransportEdgeSheet> {
       });
       final saver = widget.saver ?? ApiClient.upsertSchedule;
       try {
-        await saver(
+        savedOption = await saver(
           vehicle: _type.name,
           fromCity: _fromCity,
           toCity: _toCity,
@@ -304,14 +322,44 @@ class _TransportEdgeSheetState extends State<TransportEdgeSheet> {
           depTime: dep,
           arrTime: arr,
           carrier: _carrierCtrl.text.trim(),
-          depHub: _depHub,
-          arrHub: _arrHub,
+          depHub: depHubInput.isNotEmpty ? depHubInput : _depHub,
+          arrHub: arrHubInput.isNotEmpty ? arrHubInput : _arrHub,
         );
         savedToCatalog = true;
       } catch (_) {
         // 即使维护库暂时失败，仍允许保存本次行程编辑
       } finally {
         if (mounted) setState(() => _saving = false);
+      }
+    }
+
+    ScheduleHubInfo? resolvedDepHubInfo;
+    ScheduleHubInfo? resolvedArrHubInfo;
+    double? resolvedDistanceMeters = existing?.distance;
+
+    if (isInter) {
+      final chosen = _selectedOption ?? savedOption;
+      if (chosen != null) {
+        resolvedDepHubInfo = chosen.depHubInfo;
+        resolvedArrHubInfo = chosen.arrHubInfo;
+        if (chosen.distanceKm != null && chosen.distanceKm! > 0) {
+          resolvedDistanceMeters = chosen.distanceKm! * 1000.0;
+        }
+      }
+      // 若用户手动修改了机场/车站名但未命中预置坐标，仍传递名称以便同步节点
+      if (resolvedDepHubInfo == null && depHubInput.isNotEmpty && depHubInput != _depHub) {
+        resolvedDepHubInfo = ScheduleHubInfo(
+          name: depHubInput,
+          city: _fromCity,
+          hubKind: _type == TransportType.flight ? 'airport' : 'station',
+        );
+      }
+      if (resolvedArrHubInfo == null && arrHubInput.isNotEmpty && arrHubInput != _arrHub) {
+        resolvedArrHubInfo = ScheduleHubInfo(
+          name: arrHubInput,
+          city: _toCity,
+          hubKind: _type == TransportType.flight ? 'airport' : 'station',
+        );
       }
     }
 
@@ -324,7 +372,7 @@ class _TransportEdgeSheetState extends State<TransportEdgeSheet> {
       departureTime: dep.isNotEmpty ? dep : existing?.departureTime,
       arrivalTime: arr.isNotEmpty ? arr : existing?.arrivalTime,
       durationMinutes: computedDur ?? existing?.durationMinutes,
-      distance: existing?.distance,
+      distance: resolvedDistanceMeters,
       price: existing?.price,
       isFixed: isLocked ? true : null,
       estimated: isLocked ? false : existing?.estimated,
@@ -347,6 +395,8 @@ class _TransportEdgeSheetState extends State<TransportEdgeSheet> {
         transport: updated,
         departureTime: dep.isNotEmpty ? dep : null,
         arrivalTime: arr.isNotEmpty ? arr : null,
+        depHubInfo: resolvedDepHubInfo,
+        arrHubInfo: resolvedArrHubInfo,
         isLocked: isLocked,
         savedToCatalog: savedToCatalog,
         bookingStatus: _bookingStatus,
@@ -671,6 +721,18 @@ class _TransportEdgeSheetState extends State<TransportEdgeSheet> {
                       style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: Color(0xFF1B8F5E)),
                     ),
                   )
+                else if (opt.hubRouteText.isNotEmpty)
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFFFF4E5),
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: const Text(
+                      '将切换枢纽',
+                      style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: Color(0xFFB26A00)),
+                    ),
+                  )
                 else if (opt.source == 'user')
                   Container(
                     padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
@@ -724,7 +786,10 @@ class _TransportEdgeSheetState extends State<TransportEdgeSheet> {
                 flex: 3,
                 child: TextField(
                   controller: _noCtrl,
-                  onChanged: (_) => setState(() => _selectedScheduleId = null),
+                  onChanged: (_) => setState(() {
+                    _selectedScheduleId = null;
+                    _selectedOption = null;
+                  }),
                   style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
                   decoration: InputDecoration(
                     labelText: '航班号 / 车次',
@@ -745,6 +810,48 @@ class _TransportEdgeSheetState extends State<TransportEdgeSheet> {
                   decoration: InputDecoration(
                     labelText: '航司(选填)',
                     hintText: '东航',
+                    filled: true,
+                    fillColor: Colors.white,
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: _depHubCtrl,
+                  onChanged: (_) => setState(() {
+                    _selectedScheduleId = null;
+                    _selectedOption = null;
+                  }),
+                  style: const TextStyle(fontSize: 14),
+                  decoration: InputDecoration(
+                    labelText: '出发机场/车站',
+                    hintText: '如 大兴 / 北京南',
+                    filled: true,
+                    fillColor: Colors.white,
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: TextField(
+                  controller: _arrHubCtrl,
+                  onChanged: (_) => setState(() {
+                    _selectedScheduleId = null;
+                    _selectedOption = null;
+                  }),
+                  style: const TextStyle(fontSize: 14),
+                  decoration: InputDecoration(
+                    labelText: '到达机场/车站',
+                    hintText: '如 浦东T2 / 虹桥T2',
                     filled: true,
                     fillColor: Colors.white,
                     contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
