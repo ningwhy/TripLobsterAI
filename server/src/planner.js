@@ -5,6 +5,7 @@ import { amapCall } from './amapProxy.js';
 import { isLlmEnabled, llmChat } from './llm.js';
 import { getDefaultHolidayResolver } from './holiday.js';
 import { runFiveStagePipeline } from './pipeline.js';
+import { classifyPoiArchetype, springStayMinutes } from './springStay.js';
 
 const INTERESTS = {
   nature: { label: '自然风光', queries: [{ types: '110200' }, { keywords: '自然风光', types: '110000' }] },
@@ -17,7 +18,8 @@ const INTERESTS = {
 
 const PER_DAY_CAP = { relaxed: 2, normal: 3, packed: 4 };
 const START_CLOCK = { relaxed: 570, normal: 540, packed: 510 }; // 9:30 / 9:00 / 8:30
-const STAY_FACTOR = { relaxed: 0.8, normal: 1.0, packed: 1.2 };
+// 行程弹簧系数（修正历史反转：relaxed 躺平拉开 > normal 标准 > packed 急行军压紧）
+const STAY_FACTOR = { relaxed: 1.25, normal: 1.0, packed: 0.75 };
 
 function haversineKm(a, b) {
   const R = 6371;
@@ -914,19 +916,7 @@ function isFullDayAnchor(poi) {
 }
 
 function baseStay(poi) {
-  const tc = String(poi.typecode || '');
-  const name = String(poi.name || '');
-  if (tc === 'rental') return 30; // 租车取车点
-  if (/服务区/.test(name)) return 20; // 休息点
-  if (tc === 'evcharge' || /充电站|充电桩|换电站/.test(name)) return 40; // EV 补能停留
-  if (isFullDayAnchor(poi)) return 360; // 大型主题乐园：全天 6 小时核心锚点
-  if (/动物园|乐园|游乐园|野生动物/.test(name) || tc.startsWith('0805')) return 210;
-  if (tc.startsWith('1401')) return 100;
-  if (tc.startsWith('1101')) return 90;
-  if (tc.startsWith('1102')) return 120;
-  if (tc.startsWith('0601')) return 90;
-  if (tc.startsWith('0501') || tc.startsWith('0503')) return 75;
-  return 90;
+  return classifyPoiArchetype(poi).normal;
 }
 
 async function queryPois(city, q, pages = 2) {
@@ -1766,7 +1756,7 @@ async function buildDay(dayIndex, dateStr, points, { pace, city, warnings, tripM
     if (travel) {
       clock += travel.minutes;
     }
-    const stay = extra.stayOverride ?? Math.round((baseStay({ typecode: poi.typecode || '', name: poi.name }) * STAY_FACTOR[pace]) / 15) * 15;
+    const stay = extra.stayOverride ?? springStayMinutes({ typecode: poi.typecode || '', name: poi.name }, pace);
     const arrival = clock;
     // 【SR-OH1/T02】按**目标日期**解析一次营业时间，注入 toLocation；
     // poi 上已不再有 openTime/closeTime（normalizePoi 只暂存 _openHoursSource）。

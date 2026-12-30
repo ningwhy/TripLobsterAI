@@ -9,6 +9,7 @@ import '../providers/trip_provider.dart';
 import '../theme/octopus_theme.dart';
 import '../theme/preview_theme.dart';
 import '../utils/itinerary_checker.dart';
+import '../utils/itinerary_spring_engine.dart';
 import '../utils/ota_deeplink.dart';
 import '../utils/scenic_zone_grouper.dart';
 import '../widgets/timeline/location_element_sheet.dart';
@@ -229,19 +230,38 @@ class _ZonePlayPlanPageState extends State<ZonePlayPlanPage> {
   }
 
   void _editStay(Location loc) {
-    const options = [30, 45, 60, 90, 120, 180, 240];
+    final profile = ItinerarySpringEngine.profileFor(loc);
+    final options = profile.quickOptions;
     final provider = context.read<TripProvider>();
     showModalBottomSheet<void>(
       context: context,
-      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
+      backgroundColor: CraftPalette.canvas,
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(22))),
       builder: (ctx) => SafeArea(
         child: Padding(
-          padding: const EdgeInsets.all(20),
+          padding: const EdgeInsets.fromLTRB(20, 16, 20, 20),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Text('停留时长', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+              Text(
+                '${loc.name} · 停留时长',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 16.5, fontWeight: FontWeight.w800, color: CraftPalette.ink),
+              ),
+              const SizedBox(height: 6),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                decoration: BoxDecoration(
+                  color: OctopusColors.primarySoft,
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Text(
+                  '${profile.label} · 经验建议 ${formatDurationMinutes(profile.minMinutes)}–${formatDurationMinutes(profile.maxMinutes)}',
+                  style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: OctopusColors.primaryInk),
+                ),
+              ),
               const SizedBox(height: 12),
               Wrap(
                 spacing: 8,
@@ -249,11 +269,21 @@ class _ZonePlayPlanPageState extends State<ZonePlayPlanPage> {
                 children: [
                   for (final m in options)
                     ChoiceChip(
-                      label: Text(formatDurationMinutes(m)),
+                      label: Text(
+                        m == profile.normalMinutes && options.length > 1
+                            ? '${formatDurationMinutes(m)} · 推荐'
+                            : formatDurationMinutes(m),
+                      ),
                       selected: loc.stayMinutes == m,
+                      selectedColor: PreviewColors.priceGreenBg,
+                      backgroundColor: Colors.white,
                       onSelected: (_) async {
                         Navigator.pop(ctx);
                         loc.stayMinutes = m;
+                        final idx = _day.locations.indexWhere((l) => l.id == loc.id);
+                        if (idx >= 0) {
+                          ItinerarySpringEngine.cascadeFromIndex(_day, idx);
+                        }
                         await provider.updateTrip(widget.trip);
                         if (mounted) setState(() => _scheduleMutated = true);
                       },

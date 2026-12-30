@@ -22,6 +22,7 @@ import '../utils/date_fix.dart';
 import '../utils/day_anchor.dart';
 import '../utils/element_timeline_engine.dart';
 import '../utils/itinerary_checker.dart';
+import '../utils/itinerary_spring_engine.dart';
 import '../utils/ota_deeplink.dart';
 import '../utils/scenic_zone_grouper.dart';
 import '../providers/trip_provider.dart';
@@ -37,6 +38,7 @@ import '../widgets/timeline/overnight_hinge_bridge.dart';
 import '../widgets/timeline/price_refresh_bar.dart';
 import '../widgets/timeline/preview_top_bar.dart';
 import '../widgets/timeline/scenic_zone_card.dart';
+import '../widgets/timeline/spring_pace_sheet.dart';
 import '../widgets/timeline/timeline_row.dart';
 import '../widgets/timeline/transport_connector.dart';
 import '../widgets/timeline/transport_edge_sheet.dart';
@@ -585,6 +587,7 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
           day: day,
           weather: _weather.peek(day),
           weatherLoading: _weather.isPending(day),
+          onTuneSpring: () => _openSpringSheet(index),
         ),
         // 日级摘要内联在此（不新增组件、不新增页面）：
         // 阻塞摘要 → 提醒计数 → CH-09 灰字；完全无问题时**零高度**。
@@ -1039,32 +1042,88 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
     );
   }
 
+  void _openSpringSheet(int dayIndex) {
+    final days = _days;
+    if (dayIndex < 0 || dayIndex >= days.length) return;
+    _persistDays(days);
+    final provider = context.read<TripProvider>();
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: CraftPalette.canvas,
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
+      builder: (_) => SpringPaceSheet(
+        trip: widget.trip,
+        activeDayIndex: dayIndex,
+        onApplied: () {
+          provider.updateTrip(widget.trip);
+          if (mounted) {
+            setState(() {
+              _needsRecalc = true;
+              _anchor.markDirty();
+            });
+          }
+        },
+      ),
+    );
+  }
+
   void _editStay(Location loc) {
-    const options = [30, 60, 90, 120, 150, 180, 240];
+    final profile = ItinerarySpringEngine.profileFor(loc);
+    final options = profile.quickOptions;
     showModalBottomSheet(
       context: context,
-      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
+      backgroundColor: CraftPalette.canvas,
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(22))),
       builder: (ctx) => SafeArea(
         child: Padding(
-          padding: const EdgeInsets.all(20),
+          padding: const EdgeInsets.fromLTRB(20, 16, 20, 20),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Text('停留时长', style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: PreviewColors.ink)),
+              Text(
+                '${loc.name} · 停留时长',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 16.5, fontWeight: FontWeight.w800, color: CraftPalette.ink),
+              ),
+              const SizedBox(height: 6),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                decoration: BoxDecoration(
+                  color: OctopusColors.primarySoft,
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Text(
+                  '${profile.label} · 经验建议 ${formatDurationMinutes(profile.minMinutes)}–${formatDurationMinutes(profile.maxMinutes)}（标准 ${formatDurationMinutes(profile.normalMinutes)}）',
+                  style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: OctopusColors.primaryInk),
+                ),
+              ),
               const SizedBox(height: 14),
               Wrap(
                 spacing: 10,
                 runSpacing: 10,
                 children: options.map((m) {
                   final selected = loc.stayMinutes == m;
+                  final isRecommended = m == profile.normalMinutes && options.length > 1;
+                  final label = isRecommended
+                      ? '${formatDurationMinutes(m)} · 推荐'
+                      : formatDurationMinutes(m);
                   return ChoiceChip(
-                    label: Text(formatDurationMinutes(m)),
+                    label: Text(label),
                     selected: selected,
                     onSelected: (_) async {
                       Navigator.pop(ctx);
                       loc.stayMinutes = m;
                       final days = _days;
+                      for (final day in days) {
+                        final idx = day.locations.indexWhere((l) => l.id == loc.id);
+                        if (idx >= 0) {
+                          ItinerarySpringEngine.cascadeFromIndex(day, idx);
+                          break;
+                        }
+                      }
                       _persistDays(days);
                       await context.read<TripProvider>().updateTrip(widget.trip);
                       if (mounted) {
@@ -1075,15 +1134,16 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
                       }
                     },
                     selectedColor: PreviewColors.priceGreenBg,
+                    backgroundColor: Colors.white,
                     labelStyle: TextStyle(
-                      fontSize: 13,
+                      fontSize: 13.5,
                       color: selected ? PreviewColors.green2 : PreviewColors.ink,
-                      fontWeight: selected ? FontWeight.w600 : FontWeight.normal,
+                      fontWeight: selected ? FontWeight.w700 : FontWeight.normal,
                     ),
                   );
                 }).toList(),
               ),
-              const SizedBox(height: 10),
+              const SizedBox(height: 6),
             ],
           ),
         ),
@@ -1835,6 +1895,10 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
                   ],
                 ),
                 const SizedBox(height: 8),
+                _menuTile(Icons.tune_rounded, '行程松紧弹簧（急行军 ↔ 躺平）', () {
+                  Navigator.pop(ctx);
+                  _openSpringSheet(_activeDayIndex);
+                }),
                 _menuTile(Icons.auto_fix_high_rounded, '重新校准交通与时刻', () {
                   Navigator.pop(ctx);
                   _recalcSchedule();

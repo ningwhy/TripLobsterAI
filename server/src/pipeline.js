@@ -6,6 +6,7 @@
 //   Stage 3: 按用户交通选择注入第五类点「交通枢纽」（机场/车站/港口/租车点/服务区）
 //   Stage 4: 按游玩宽松度（relaxed/normal/packed）伸缩停留时长并柔性裁剪超载非必去点至 suggestions
 //   Stage 5: 对定型点链的每一对相邻点 (P_{i-1}, P_i) 实时调用高德路径 API 填充「线」详情并校准时刻链
+import { classifyPoiArchetype, springStayMinutes } from './springStay.js';
 
 const BAD_RESTAURANT_RE = /临时上下客|上下客点|停车场|出入口|入口|出口|洗手间|厕所|卫生间|服务台|售票|检票|安检|自动售货|储物柜|驿站/;
 const BAD_SHOPPING_RE = /停车场|出入口|洗手间|厕所|卫生间|售票|ATM|便利店|超市/;
@@ -854,11 +855,16 @@ export function stage4ElasticPaceChain(stage3, ctx, deps) {
       } else if (isHotelNode(n)) {
         stay = 600;
       } else if (isMealNode(n)) {
-        stay = Math.round((75 * Math.min(1.15, Math.max(0.85, paceCfg.stayFactor))) / 15) * 15;
+        stay = springStayMinutes({ typecode: n.typecode || '050100', name: n.name, type: 'restaurant' }, pace);
       } else {
-        const rawStay = Math.round((deps.baseStay({ typecode: n.typecode || '', name: n.name }) * paceCfg.stayFactor) / 15) * 15;
-        // 全天大型主题乐园本身已按 6 小时基准设定，避免再乘轻松系数 1.2 膨胀到 7.25h 挤爆晚餐与紧邻小镇
-        stay = (deps.isFullDayAnchor(n) || n._isFullDay) ? Math.min(360, rawStay) : rawStay;
+        const arch = classifyPoiArchetype(n);
+        if (arch.id === 'quickDrinkSnack' || arch.id === 'landmarkSpot') {
+          stay = springStayMinutes(n, pace);
+        } else {
+          const rawStay = Math.round((deps.baseStay({ typecode: n.typecode || '', name: n.name }) * paceCfg.stayFactor) / 15) * 15;
+          // 全天大型主题乐园本身已按 6 小时基准设定，避免再乘轻松系数 1.2 膨胀到 7.25h 挤爆晚餐与紧邻小镇
+          stay = (deps.isFullDayAnchor(n) || n._isFullDay) ? Math.min(360, rawStay) : rawStay;
+        }
       }
       return { ...n, _stayMinutes: Math.max(15, stay) };
     });
