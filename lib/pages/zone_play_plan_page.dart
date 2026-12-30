@@ -13,6 +13,7 @@ import '../utils/ota_deeplink.dart';
 import '../utils/scenic_zone_grouper.dart';
 import '../widgets/timeline/location_element_sheet.dart';
 import 'local_guide_page.dart';
+import 'location_search_page.dart';
 import 'trip_photo_album_page.dart';
 
 /// 区域内游玩方案二级页
@@ -38,6 +39,9 @@ class ZonePlayPlanPage extends StatefulWidget {
 }
 
 class _ZonePlayPlanPageState extends State<ZonePlayPlanPage> {
+  bool _scheduleMutated = false;
+  bool _recalculating = false;
+
   TripDay get _day => widget.trip.days[widget.dayIndex];
 
   List<ItinerarySlot> _resolveCurrentSlots() {
@@ -79,9 +83,80 @@ class _ZonePlayPlanPageState extends State<ZonePlayPlanPage> {
     await provider.updateTrip(widget.trip);
     CraftSfx.play(CraftSoundCue.success);
     if (!mounted) return;
-    setState(() {});
+    setState(() => _scheduleMutated = true);
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(content: Text('已合并 ${removeIds.length} 个重复点位')),
+    );
+  }
+
+  Future<void> _recalcFromZone() async {
+    if (_recalculating) return;
+    setState(() => _recalculating = true);
+    try {
+      final warnings = await context.read<TripProvider>().recalcTripSchedule(
+            widget.trip,
+            scope: 'trip',
+          );
+      if (!mounted) return;
+      setState(() => _scheduleMutated = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            warnings.isEmpty ? '已重新校准区域及后续交通时刻' : '已校准：${warnings.first}',
+          ),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('校准失败：$e')),
+      );
+    } finally {
+      if (mounted) setState(() => _recalculating = false);
+    }
+  }
+
+  Future<void> _addSpotToZone(List<ItinerarySlot> zoneSlots) async {
+    final result = await Navigator.push<Location>(
+      context,
+      MaterialPageRoute(builder: (_) => const LocationSearchPage()),
+    );
+    if (result == null || !mounted) return;
+    final provider = context.read<TripProvider>();
+    // 保留原地址并标注所在区域，确保新加入点位仍归属于当前区域方案
+    if (!result.address.contains(widget.initialTitle) && !result.name.contains(widget.zoneKey)) {
+      result.address = result.address.trim().isEmpty
+          ? widget.initialTitle
+          : '${result.address.trim()} · ${widget.initialTitle}';
+    }
+    result.stayMinutes = result.stayMinutes ?? 60;
+    result.transport = Transport(
+      type: TransportType.walk,
+      scope: TransportScope.intraCity,
+      durationMinutes: 5,
+    );
+    result.transportMinutes = 5;
+
+    final locs = List<Location>.from(_day.locations);
+    var insertAt = locs.length;
+    if (zoneSlots.isNotEmpty) {
+      final lastId = zoneSlots.last.location.id;
+      final found = locs.indexWhere((l) => l.id == lastId);
+      if (found >= 0) insertAt = found + 1;
+    }
+    locs.insert(insertAt, result);
+    widget.trip.days[widget.dayIndex] = TripDay(
+      id: _day.id,
+      date: _day.date,
+      dayNumber: _day.dayNumber,
+      locations: locs,
+    );
+    await provider.updateTrip(widget.trip);
+    CraftSfx.play(CraftSoundCue.success);
+    if (!mounted) return;
+    setState(() => _scheduleMutated = true);
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('已添加「${result.name}」到${widget.initialTitle}')),
     );
   }
 
@@ -180,7 +255,7 @@ class _ZonePlayPlanPageState extends State<ZonePlayPlanPage> {
                         Navigator.pop(ctx);
                         loc.stayMinutes = m;
                         await provider.updateTrip(widget.trip);
-                        if (mounted) setState(() {});
+                        if (mounted) setState(() => _scheduleMutated = true);
                       },
                     ),
                 ],
@@ -203,7 +278,7 @@ class _ZonePlayPlanPageState extends State<ZonePlayPlanPage> {
     );
     await provider.updateTrip(widget.trip);
     if (!mounted) return;
-    setState(() {});
+    setState(() => _scheduleMutated = true);
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('已移除「${loc.name}」')));
   }
 
@@ -245,7 +320,7 @@ class _ZonePlayPlanPageState extends State<ZonePlayPlanPage> {
     days[widget.dayIndex] = TripDay(id: days[widget.dayIndex].id, date: days[widget.dayIndex].date, dayNumber: days[widget.dayIndex].dayNumber, locations: fromList);
     days[targetIdx] = TripDay(id: days[targetIdx].id, date: days[targetIdx].date, dayNumber: days[targetIdx].dayNumber, locations: toList);
     await provider.updateTrip(widget.trip);
-    if (mounted) setState(() {});
+    if (mounted) setState(() => _scheduleMutated = true);
   }
 
   Future<void> _editManualCost(Location loc) async {
@@ -314,16 +389,42 @@ class _ZonePlayPlanPageState extends State<ZonePlayPlanPage> {
         ? endMin - startMin
         : zoneSlots.fold<int>(0, (s, e) => s + (e.location.stayMinutes ?? 60));
 
-    return Scaffold(
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) Navigator.pop(context, _scheduleMutated);
+      },
+      child: Scaffold(
       backgroundColor: PreviewColors.pageBg,
       appBar: AppBar(
         backgroundColor: PreviewColors.navy,
         foregroundColor: Colors.white,
         elevation: 0,
+        leading: IconButton(
+          icon: const Icon(Icons.arrow_back_ios_new_rounded, size: 19),
+          onPressed: () => Navigator.pop(context, _scheduleMutated),
+        ),
         title: Text(
           '${widget.initialTitle} · 区域方案',
           style: const TextStyle(fontSize: 17.5, fontWeight: FontWeight.w700),
         ),
+        actions: [
+          if (_scheduleMutated)
+            TextButton.icon(
+              onPressed: _recalculating ? null : _recalcFromZone,
+              icon: _recalculating
+                  ? const SizedBox(
+                      width: 14,
+                      height: 14,
+                      child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                    )
+                  : const Icon(Icons.sync_rounded, size: 16, color: Colors.white),
+              label: Text(
+                _recalculating ? '校准中' : '校准时刻',
+                style: const TextStyle(color: Colors.white, fontSize: 13.5, fontWeight: FontWeight.w700),
+              ),
+            ),
+        ],
       ),
       body: zoneSlots.isEmpty
           ? const Center(
@@ -421,8 +522,23 @@ class _ZonePlayPlanPageState extends State<ZonePlayPlanPage> {
                   if (idx > 0) _buildInternalConnector(zoneSlots[idx]),
                   _buildSubStopCard(idx + 1, zoneSlots[idx]),
                 ],
+
+                const SizedBox(height: 14),
+                OutlinedButton.icon(
+                  onPressed: () => _addSpotToZone(zoneSlots),
+                  icon: const Icon(Icons.add_location_alt_outlined, size: 18),
+                  label: const Text('添加区域内去处', style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w700)),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: OctopusColors.primaryInk,
+                    backgroundColor: Colors.white,
+                    side: BorderSide(color: OctopusColors.primary.withValues(alpha: 0.35)),
+                    padding: const EdgeInsets.symmetric(vertical: 13),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                  ),
+                ),
               ],
             ),
+    ),
     );
   }
 

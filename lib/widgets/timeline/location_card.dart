@@ -248,7 +248,14 @@ class LocationCard extends StatelessWidget {
                 ],
                 if (loc.fixed) ...[
                   const SizedBox(width: 4),
-                  const Text('📌', style: TextStyle(fontSize: 10)),
+                  if (concise)
+                    const Icon(Icons.push_pin_rounded, size: 14, color: PreviewColors.green2)
+                  else
+                    const Text('📌', style: TextStyle(fontSize: 10)),
+                ],
+                if (concise) ...[
+                  const SizedBox(width: 2),
+                  const Icon(Icons.chevron_right_rounded, size: 17, color: PreviewColors.dim),
                 ],
               ],
             ),
@@ -262,8 +269,8 @@ class LocationCard extends StatelessWidget {
                 style: PreviewText.cardMeta,
               ),
             ],
-            // ②-track 双轨三时刻展示（出行态 / 回忆态，或已存在真实记录时渲染；无 border、不用 ' · '）
-            if (dualTrackView != null && (isLiveMode || isMemoryMode || dualTrackView!.hasActual)) ...[
+            // ②-track 双轨三时刻展示（仅在「出行态 / 回忆态」渲染，规划态保持清爽纯预计视图）
+            if (dualTrackView != null && (isLiveMode || isMemoryMode)) ...[
               const SizedBox(height: 5),
               _buildDualTrackStrip(dualTrackView!),
             ],

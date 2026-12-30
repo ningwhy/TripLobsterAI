@@ -485,7 +485,9 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
           !loc.isBoundaryMirror &&
           loc.actualArrivalTime != null &&
           loc.actualLeaveTime == null;
-      final cardWidget = LocationCard(
+      final cardWidget = loc.isBoundaryMirror
+          ? _buildBoundaryAnchorPill(loc)
+          : LocationCard(
         location: loc,
         arrivalText: _clockText(s.arrival),
         leaveText: _clockText(s.leave),
@@ -1271,8 +1273,53 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
     );
   }
 
+  /// 零停留边界镜像锚点（家 / 次晨续住酒店）：紧凑单行胶囊，避免在跨天桥下方再出现重复大卡
+  Widget _buildBoundaryAnchorPill(Location loc) {
+    final isEnd = loc.isTripEndAnchor;
+    final icon = loc.type == LocationType.home ? Icons.home_rounded : Icons.hotel_rounded;
+    return GestureDetector(
+      onTap: () => _showLocationSheet(loc),
+      child: Container(
+        margin: const EdgeInsets.fromLTRB(0, 0, 12, 0),
+        padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 9),
+        decoration: BoxDecoration(
+          color: const Color(0xFFF4FAF7),
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: const Color(0xFFD7EFE3)),
+        ),
+        child: Row(
+          children: [
+            Icon(icon, size: 16, color: const Color(0xFF1B8F5E)),
+            const SizedBox(width: 7),
+            Expanded(
+              child: Text(
+                loc.name,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w700,
+                  color: CraftPalette.ink,
+                ),
+              ),
+            ),
+            const SizedBox(width: 6),
+            Text(
+              isEnd ? '回到终点' : '出发',
+              style: const TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w700,
+                color: Color(0xFF1B8F5E),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Future<void> _openZonePlayPlan(int dayIndex, ScenicZoneGroup group) async {
-    await Navigator.push(
+    final mutated = await Navigator.push<bool>(
       context,
       MaterialPageRoute(
         builder: (_) => ZonePlayPlanPage(
@@ -1284,7 +1331,10 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
       ),
     );
     if (!mounted) return;
-    setState(_anchor.markDirty);
+    setState(() {
+      if (mutated == true) _needsRecalc = true;
+      _anchor.markDirty();
+    });
   }
 
   void _showLocationSheet(Location loc) {
@@ -1345,6 +1395,16 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
         linkedTransportLabel: linkedTransportLabel,
         onEditLinkedTransport:
             linkedEdgeTarget != null ? () => _editTransportEdge(linkedEdgeTarget!) : null,
+        onClearActualTiming: () {
+          for (final day in _days) {
+            if (ElementTimelineEngine.clearPointActualTiming(day, loc.id)) {
+              _persistDays(_days);
+              provider.updateTrip(widget.trip);
+              if (mounted) setState(_anchor.markDirty);
+              break;
+            }
+          }
+        },
       ),
     );
   }
@@ -1487,6 +1547,7 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
       if (applyHubInfo(loc, result.arrHubInfo!)) hubChanged = true;
     }
 
+    final oldDur = loc.transport?.durationMinutes ?? loc.transportMinutes;
     loc.transport = result.transport;
     if (result.bookingStatus != null) loc.bookingStatus = result.bookingStatus;
     if (result.voucherCode != null || result.bookingStatus != null) {
@@ -1537,6 +1598,40 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
       }
     }
 
+    // 同城交通耗时变更后，立即在本地顺推当日后续站点时刻（遇已锁定跨城班次停止）
+    final newDur = result.transport.durationMinutes;
+    if (!result.isLocked && !hubChanged && targetDay != null && locIdx >= 0 && newDur != null) {
+      final oldArrMin = parseClockMinutes(loc.arrivalTime);
+      final initialPrevLeave = parseClockMinutes(prevLoc?.leaveTime) ??
+          (oldArrMin != null ? oldArrMin - (oldDur ?? newDur) : null);
+      if (initialPrevLeave != null) {
+        var curPrevLeave = initialPrevLeave;
+        for (var m = locIdx; m < targetDay.locations.length; m++) {
+          final cur = targetDay.locations[m];
+          if (m > locIdx &&
+              cur.transport?.scope == TransportScope.intercity &&
+              cur.transport?.isFixed == true) {
+            break;
+          }
+          final edgeDur = m == locIdx
+              ? newDur
+              : (cur.transport?.durationMinutes ?? cur.transportMinutes ?? 0);
+          if (cur.transport != null) {
+            cur.transport!.departureTime = ElementTimelineEngine.formatHHmm(curPrevLeave);
+          }
+          final curArr = curPrevLeave + edgeDur;
+          if (cur.transport != null) {
+            cur.transport!.arrivalTime = ElementTimelineEngine.formatHHmm(curArr);
+          }
+          cur.arrivalTime = ElementTimelineEngine.formatHHmm(curArr);
+          final stay = cur.isBoundaryMirror ? 0 : (cur.stayMinutes ?? 0);
+          final curLeave = curArr + stay;
+          cur.leaveTime = ElementTimelineEngine.formatHHmm(curLeave);
+          curPrevLeave = curLeave;
+        }
+      }
+    }
+
     _persistDays(days);
     await context.read<TripProvider>().updateTrip(widget.trip);
     if (!mounted) return;
@@ -1560,8 +1655,8 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
 
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
-        content: Text('已更新到达「${loc.name}」的交通方式'),
-        action: SnackBarAction(label: '重算后续时刻', onPressed: _recalcSchedule),
+        content: Text('已更新到达「${loc.name}」的交通方式并顺推时刻'),
+        action: SnackBarAction(label: '高德重算', onPressed: _recalcSchedule),
       ),
     );
   }
@@ -1764,6 +1859,19 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
                   Navigator.pop(ctx);
                   _saveTrip();
                 }),
+                if (widget.trip.days.any((d) => d.locations
+                    .any((l) => l.hasActualTiming || (l.transport?.hasActualTiming ?? false))))
+                  _menuTile(Icons.restore_rounded, '清空已记录的真实打卡时刻', () async {
+                    Navigator.pop(ctx);
+                    final provider = context.read<TripProvider>();
+                    ElementTimelineEngine.clearAllActualTimings(widget.trip);
+                    await provider.updateTrip(widget.trip);
+                    if (!mounted) return;
+                    setState(_anchor.markDirty);
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('已清空真实打卡时刻，恢复纯规划视图')),
+                    );
+                  }),
                 ValueListenableBuilder<bool>(
                   valueListenable: CraftSfx.enabledNotifier,
                   builder: (_, on, __) => SwitchListTile.adaptive(
@@ -1901,7 +2009,21 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
         return;
       }
       final days = _days;
-      final day = days[_activeDayIndex];
+      // 仅在当天日历匹配真实行程某一天时才自动写入，避免在未来/非行程日造成幽灵打卡
+      final stampDate = DateTime(pos.timestamp.year, pos.timestamp.month, pos.timestamp.day);
+      final matchIdx = days.indexWhere(
+        (d) => d.date.year == stampDate.year && d.date.month == stampDate.month && d.date.day == stampDate.day,
+      );
+      if (matchIdx < 0) {
+        if (!silentIfNoChange || _locationStatusMsg.isEmpty) {
+          setState(() {
+            _locationStatusMsg =
+                '当前不在行程日期内（${widget.trip.startDate.month}/${widget.trip.startDate.day} 出发），出行当日将自动感知到达与离开';
+          });
+        }
+        return;
+      }
+      final day = days[matchIdx];
       final outcome = ElementTimelineEngine.applyGpsPosition(
         day: day,
         latitude: pos.latitude,

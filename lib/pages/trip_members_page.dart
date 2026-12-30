@@ -129,11 +129,10 @@ class TripMembersPage extends StatelessWidget {
           const SizedBox(height: 16),
 
           // Members List
-          Container(
-            decoration: BoxDecoration(
-              color: Colors.white,
-              borderRadius: BorderRadius.circular(12),
-            ),
+          Material(
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(12),
+            clipBehavior: Clip.antiAlias,
             child: Column(
               children: [
                 Padding(

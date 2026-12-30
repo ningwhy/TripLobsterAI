@@ -724,7 +724,8 @@ class _TripPhotoAlbumPageState extends State<TripPhotoAlbumPage> {
                   const Text('📍 归属行程地点', style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
                   const SizedBox(height: 6),
                   DropdownButtonFormField<String?>(
-                    value: widget.trip.allLocations.any((l) => l.id == selLocId) ? selLocId : null,
+                    key: ValueKey(selLocId),
+                    initialValue: widget.trip.allLocations.any((l) => l.id == selLocId) ? selLocId : null,
                     isExpanded: true,
                     decoration: const InputDecoration(border: OutlineInputBorder(), isDense: true),
                     items: [

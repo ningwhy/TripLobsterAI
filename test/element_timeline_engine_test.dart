@@ -245,5 +245,29 @@ void main() {
       expect(rtFlight.photoIds, ['photo-1']);
       expect(roundTrip.days[0].locations[2].actualLeaveTime, '14:25');
     });
+
+    test('clearPointActualTiming / clearAllActualTimings 彻底清空真实打卡并保留预计轨', () {
+      final day = buildShanghaiReturnDay();
+      ElementTimelineEngine.recordPointArrival(day, 'loc-bund', '09:50', source: ActualTimeSource.gps);
+      ElementTimelineEngine.recordPointLeave(day, 'loc-bund', '11:55', source: ActualTimeSource.gps);
+      final clearedOne = ElementTimelineEngine.clearPointActualTiming(day, 'loc-bund');
+      expect(clearedOne, isTrue);
+      expect(day.locations[1].actualArrivalTime, isNull);
+      expect(day.locations[1].actualLeaveTime, isNull);
+      expect(day.locations[1].arrivalTime, '09:45');
+      expect(day.locations[1].transport?.actualArrivalTime, isNull);
+
+      ElementTimelineEngine.recordPointArrival(day, 'loc-hotel', '09:10', source: ActualTimeSource.manual);
+      final trip = Trip(
+        name: 't',
+        startDate: DateTime(2026, 10, 3),
+        endDate: DateTime(2026, 10, 3),
+        days: [day],
+      );
+      final clearedCount = ElementTimelineEngine.clearAllActualTimings(trip);
+      expect(clearedCount, greaterThanOrEqualTo(1));
+      expect(day.locations.any((l) => l.hasActualTiming), isFalse);
+      expect(day.locations.any((l) => l.transport?.hasActualTiming ?? false), isFalse);
+    });
   });
 }

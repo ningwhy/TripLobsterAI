@@ -155,6 +155,11 @@ class TransportConnector extends StatelessWidget {
     if (t.durationMinutes != null && t.durationMinutes! > 0) {
       parts.add(_fmtDur(t.durationMinutes!));
     }
+    if (t.transitCost != null &&
+        t.transitCost! > 0 &&
+        (t.type == TransportType.subway || t.type == TransportType.transit)) {
+      parts.add('¥${t.transitCost!.round()}');
+    }
     return Align(
       alignment: Alignment.centerLeft,
       child: GestureDetector(
@@ -201,7 +206,7 @@ class TransportConnector extends StatelessWidget {
     final t = transport;
     final items = <Widget>[];
     final v = dualTrackView;
-    if (v != null && (isLiveMode || isMemoryMode || v.hasActual)) {
+    if (v != null && (isLiveMode || isMemoryMode)) {
       final aDep = ElementTimelineEngine.formatDisplay(v.actualArrive);
       final aArr = ElementTimelineEngine.formatDisplay(v.actualLeave);
       final effDep = ElementTimelineEngine.formatDisplay(v.effectiveArrive);

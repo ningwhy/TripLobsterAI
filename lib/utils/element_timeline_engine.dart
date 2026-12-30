@@ -915,4 +915,66 @@ class ElementTimelineEngine {
       updatedLocationNames: updatedNames,
     );
   }
+
+  /// 清空单个站点及其相邻交通线上的派生真实打卡时刻（保留预计轨与照片关联）
+  static bool clearPointActualTiming(TripDay day, String locationId) {
+    final locs = day.locations;
+    final idx = locs.indexWhere((l) => l.id == locationId);
+    if (idx < 0) return false;
+    final loc = locs[idx];
+    var changed = false;
+
+    if (loc.hasActualTiming) {
+      loc.actualArrivalTime = null;
+      loc.actualLeaveTime = null;
+      loc.actualStayMinutes = null;
+      loc.actualTimeSource = null;
+      changed = true;
+    }
+
+    final inEdge = loc.transport;
+    if (inEdge != null && inEdge.actualArrivalTime != null) {
+      inEdge.actualArrivalTime = null;
+      inEdge.actualDurationMinutes = null;
+      if (inEdge.actualDepartureTime == null) inEdge.actualTimeSource = null;
+      changed = true;
+    }
+
+    if (idx + 1 < locs.length) {
+      final outEdge = locs[idx + 1].transport;
+      if (outEdge != null && outEdge.actualDepartureTime != null) {
+        outEdge.actualDepartureTime = null;
+        outEdge.actualDurationMinutes = null;
+        if (outEdge.actualArrivalTime == null) outEdge.actualTimeSource = null;
+        changed = true;
+      }
+    }
+
+    return changed;
+  }
+
+  /// 清空整趟行程已记录的所有真实打卡时刻（恢复纯规划视图）
+  static int clearAllActualTimings(Trip trip) {
+    var cleared = 0;
+    for (final day in trip.days) {
+      for (final loc in day.locations) {
+        if (loc.hasActualTiming) {
+          loc.actualArrivalTime = null;
+          loc.actualLeaveTime = null;
+          loc.actualStayMinutes = null;
+          loc.actualTimeSource = null;
+          cleared++;
+        }
+        final edge = loc.transport;
+        if (edge != null && edge.hasActualTiming) {
+          edge.actualDepartureTime = null;
+          edge.actualArrivalTime = null;
+          edge.actualDurationMinutes = null;
+          edge.actualTimeSource = null;
+          cleared++;
+        }
+      }
+    }
+    return cleared;
+  }
 }

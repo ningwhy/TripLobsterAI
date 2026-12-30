@@ -27,6 +27,8 @@ class DayGroupHeader extends StatelessWidget {
   Widget build(BuildContext context) {
     final d = day.date;
     final dateText = '${d.month}月${d.day}日';
+    final nonMirrorCount = day.locations.where((l) => !l.isBoundaryMirror).length;
+    final effectiveCount = nonMirrorCount > 0 ? nonMirrorCount : day.locations.length;
 
     return Container(
       color: PreviewColors.dateBarBg,
@@ -37,10 +39,10 @@ class DayGroupHeader extends StatelessWidget {
             '$dateText ${_weekdays[d.weekday - 1]}',
             style: PreviewText.groupHeader,
           ),
-          if (day.locations.isNotEmpty) ...[
+          if (effectiveCount > 0) ...[
             const SizedBox(width: 8),
             Text(
-              '· ${day.locations.length}站',
+              '· $effectiveCount站',
               style: PreviewText.groupMeta,
             ),
           ],

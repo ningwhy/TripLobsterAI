@@ -31,6 +31,7 @@ class LocationElementSheet extends StatefulWidget {
   final VoidCallback onOpenPhotos;
   final String? linkedTransportLabel;
   final VoidCallback? onEditLinkedTransport;
+  final VoidCallback? onClearActualTiming;
 
   const LocationElementSheet({
     super.key,
@@ -48,6 +49,7 @@ class LocationElementSheet extends StatefulWidget {
     required this.onOpenPhotos,
     this.linkedTransportLabel,
     this.onEditLinkedTransport,
+    this.onClearActualTiming,
   });
 
   @override
@@ -291,6 +293,37 @@ class _LocationElementSheetState extends State<LocationElementSheet> {
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
                   style: const TextStyle(fontSize: 13, color: CraftPalette.inkSub, height: 1.3),
+                ),
+              ],
+              if (_loc.hasActualTiming && widget.onClearActualTiming != null) ...[
+                const SizedBox(height: 6),
+                InkWell(
+                  borderRadius: BorderRadius.circular(8),
+                  onTap: () {
+                    CraftSfx.play(CraftSoundCue.toggle);
+                    widget.onClearActualTiming!();
+                    setState(() {});
+                  },
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3.5),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFEAF9F2),
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          '已记真实 ${_loc.actualArrivalTime ?? _loc.actualLeaveTime ?? ''} · 重置',
+                          style: const TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                            color: Color(0xFF1B8F5E),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
                 ),
               ],
             ],

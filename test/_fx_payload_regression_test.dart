@@ -60,6 +60,7 @@ void main() {
     test('周四出发快照：全 3 天不产出任何阻塞/提醒，唯一产物是诚实的 CH-09', () {
       if (!haveSnapshots) {
         markTestSkipped('快照缺失：$_kBasePath / $_kMonPath（仓库外文件，其他机器正常 skip）');
+        return;
       }
       final days = _loadDays(_kBasePath);
 
@@ -95,6 +96,7 @@ void main() {
     test('周一出发快照：故宫 CH-03 阻塞 + 原文副行，其余天零假阳性', () {
       if (!haveSnapshots) {
         markTestSkipped('快照缺失：$_kMonPath');
+        return;
       }
       final days = _loadDays(_kMonPath);
 
@@ -124,6 +126,7 @@ void main() {
     test('周一快照 day2：酒店 00:58 绕回到达 → CH-06/CH-04 零误报', () {
       if (!haveSnapshots) {
         markTestSkipped('快照缺失：$_kMonPath');
+        return;
       }
       final days = _loadDays(_kMonPath);
       final day2 = days[1];
@@ -149,6 +152,7 @@ void main() {
     test('编辑重算①：day1 故宫停留 120→420 后，什刹海 CH-06 阻塞亮起（245 分钟）', () {
       if (!haveSnapshots) {
         markTestSkipped('快照缺失：$_kBasePath');
+        return;
       }
       final days = _loadDays(_kBasePath);
       final day1 = days[0];
@@ -184,6 +188,7 @@ void main() {
     test('编辑重算②：day3 雁栖湖停留 120→500 后，餐厅 CH-01 打烊阻塞亮起', () {
       if (!haveSnapshots) {
         markTestSkipped('快照缺失：$_kBasePath');
+        return;
       }
       final days = _loadDays(_kBasePath);
       final day3 = days[2];

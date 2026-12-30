@@ -246,7 +246,9 @@ class _TripCreatePageState extends State<TripCreatePage> {
               ),
               borderRadius: BorderRadius.circular(16),
             ),
-            child: ListTile(
+            child: Material(
+              type: MaterialType.transparency,
+              child: ListTile(
               leading: const Icon(Icons.home, color: Colors.white),
               title: const Text(
                 '我的家',
@@ -280,6 +282,7 @@ class _TripCreatePageState extends State<TripCreatePage> {
                   await provider.setHomeLocation(newHome);
                 }
               },
+            ),
             ),
           ),
           // 从家出发按钮
@@ -465,13 +468,13 @@ class _TripCreatePageState extends State<TripCreatePage> {
         const SizedBox(height: 16),
 
         // Timeline
-        Container(
-          padding: const EdgeInsets.all(16),
-          decoration: BoxDecoration(
-            color: Colors.white,
-            borderRadius: BorderRadius.circular(12),
-          ),
-          child: Column(
+        Material(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(12),
+          clipBehavior: Clip.antiAlias,
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Row(
@@ -529,6 +532,7 @@ class _TripCreatePageState extends State<TripCreatePage> {
                 }),
             ],
           ),
+          ),
         ),
 
         const SizedBox(height: 24),
@@ -581,11 +585,10 @@ class _TripCreatePageState extends State<TripCreatePage> {
           ),
         ),
         const SizedBox(height: 16),
-        Container(
-          decoration: BoxDecoration(
-            color: Colors.white,
-            borderRadius: BorderRadius.circular(12),
-          ),
+        Material(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(12),
+          clipBehavior: Clip.antiAlias,
           child: Theme(
             data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
             child: ExpansionTile(

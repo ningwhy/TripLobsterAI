@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:trip_planner/models/trip_models.dart';
+import 'package:trip_planner/utils/element_timeline_engine.dart';
 import 'package:trip_planner/widgets/timeline/location_card.dart';
 import 'package:trip_planner/widgets/timeline/location_element_sheet.dart';
 
@@ -30,6 +31,42 @@ void main() {
     );
     expect(find.text('住 · 连住'), findsOneWidget);
     expect(find.textContaining('玩 10小时'), findsNothing);
+  });
+
+  testWidgets('规划态下 LocationCard 不展示残留的真实打卡条', (tester) async {
+    final loc = Location(
+      id: 'p-plan',
+      name: '迪士尼小镇钟楼',
+      address: '迪士尼小镇',
+      type: LocationType.attraction,
+      stayMinutes: 75,
+      arrivalTime: '17:34',
+      leaveTime: '18:49',
+      actualArrivalTime: '20:42',
+      actualTimeSource: ActualTimeSource.gps,
+    );
+    final day = TripDay(date: DateTime(2027, 1, 14), dayNumber: 1, locations: [loc]);
+    final view = ElementTimelineEngine.buildDayTimeline(day).pointViewFor(loc.id);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: LocationCard(
+            location: loc,
+            concise: true,
+            showPrice: false,
+            dualTrackView: view,
+            isLiveMode: false,
+            isMemoryMode: false,
+            onTap: () {},
+            onOta: () {},
+            onEditStay: () {},
+            onRemove: () {},
+          ),
+        ),
+      ),
+    );
+    expect(find.textContaining('20:42'), findsNothing);
+    expect(find.textContaining('位置感知'), findsNothing);
   });
 
   testWidgets('交通枢纽弹窗：无票务/取票码/美团携程，展示候乘时长与关联班次入口', (tester) async {
