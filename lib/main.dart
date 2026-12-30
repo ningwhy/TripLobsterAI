@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'config/app_config.dart';
+import 'design_craft/craft_sfx.dart';
 import 'theme/octopus_theme.dart';
 import 'services/storage_service.dart';
 import 'providers/trip_provider.dart';
@@ -12,6 +13,7 @@ void main() async {
   final storage = StorageService();
   await storage.init();
   await AppConfig.load();
+  await CraftSfx.ensureLoaded();
 
   runApp(TripApp(storage: storage));
 }
@@ -26,9 +28,12 @@ class TripApp extends StatelessWidget {
     return ChangeNotifierProvider(
       create: (_) => TripProvider(storage)..loadData(),
       child: MaterialApp(
-        title: '旅行行程助手',
+        title: '章鱼旅行',
         debugShowCheckedModeBanner: false,
         theme: OctopusTheme.build(),
+        scrollBehavior: const MaterialScrollBehavior().copyWith(
+          physics: const BouncingScrollPhysics(),
+        ),
         home: const HomePage(),
       ),
     );

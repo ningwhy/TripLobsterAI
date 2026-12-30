@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../design_craft/craft_sfx.dart';
 import '../models/photo_entry.dart';
 import '../models/trip_models.dart';
 import '../providers/trip_provider.dart';
@@ -113,6 +114,7 @@ class _GalleryPageState extends State<GalleryPage> {
   }
 
   void _setMode(GalleryMode mode) {
+    CraftSfx.play(CraftSoundCue.toggle);
     setState(() {
       _mode = mode;
       _viewerIndex = null;
@@ -218,33 +220,27 @@ class _GalleryPageState extends State<GalleryPage> {
     }
   }
 
-  String _hint() {
-    switch (_mode) {
-      case GalleryMode.browse:
-        return '当前：浏览模式。点击照片查看大图；「管理」依次切换到多选、信息列表。'
-            '照片来自设备相册，按真实拍摄日期分组。';
-      case GalleryMode.select:
-        return '当前：多选模式。点击照片切换勾选，已选计数实时更新；勾选在其他模式保留。';
-      case GalleryMode.list:
-        return '当前：信息列表模式。缩略图看大图，行切换勾选；「完成」把所选照片归档到本地。';
-    }
-  }
-
   @override
   Widget build(BuildContext context) {
+    final topInset = MediaQuery.of(context).padding.top;
+    final bottomInset = _mode == GalleryMode.select ? 0.0 : 94.0;
     return ColoredBox(
       color: _kBg,
       child: Stack(
         children: <Widget>[
           Column(
             children: <Widget>[
-              _buildHeader(),
+              _buildHeader(topInset),
               _buildTripAlbumEntryBanner(),
               _buildModeBar(),
-              _buildHint(),
               if (_mode == GalleryMode.browse) _buildPrototypeActions(),
               if (_notice.isNotEmpty) _buildNotice(),
-              Expanded(child: _buildBody()),
+              Expanded(
+                child: Padding(
+                  padding: EdgeInsets.only(bottom: _entries.isEmpty ? bottomInset : 0),
+                  child: _buildBody(),
+                ),
+              ),
               if (_mode == GalleryMode.select) _buildTray(),
             ],
           ),
@@ -276,9 +272,10 @@ class _GalleryPageState extends State<GalleryPage> {
     return Container(
       width: double.infinity,
       color: Colors.white,
-      padding: const EdgeInsets.fromLTRB(16, 0, 14, 10),
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
       child: InkWell(
         onTap: () {
+          CraftSfx.play(CraftSoundCue.tap);
           Navigator.push(
             context,
             MaterialPageRoute<void>(
@@ -289,26 +286,39 @@ class _GalleryPageState extends State<GalleryPage> {
             ),
           );
         },
-        borderRadius: BorderRadius.circular(10),
+        borderRadius: BorderRadius.circular(14),
         child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 10),
           decoration: BoxDecoration(
-            color: const Color(0xFFF0EEFF),
-            borderRadius: BorderRadius.circular(10),
+            gradient: const LinearGradient(
+              colors: [Color(0xFFEEECFF), Color(0xFFE6F3FF)],
+              begin: Alignment.centerLeft,
+              end: Alignment.centerRight,
+            ),
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: const Color(0xFFDAD5FA)),
           ),
           child: Row(
             children: <Widget>[
-              const Icon(Icons.collections_bookmark_outlined, size: 16, color: _kPrimary),
-              const SizedBox(width: 8),
+              Container(
+                width: 28,
+                height: 28,
+                decoration: BoxDecoration(
+                  color: _kPrimary,
+                  borderRadius: BorderRadius.circular(9),
+                ),
+                child: const Icon(Icons.collections_bookmark_rounded, size: 15, color: Colors.white),
+              ),
+              const SizedBox(width: 10),
               Expanded(
                 child: Text(
-                  '小队相册：按「${activeTrip.name}」的地点与人物自动归类同步',
+                  '小队相册 · 「${activeTrip.name}」按地点归档',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: _kInk),
+                  style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: _kInk),
                 ),
               ),
-              const Icon(Icons.chevron_right_rounded, size: 18, color: _kPrimary),
+              const Icon(Icons.chevron_right_rounded, size: 20, color: _kPrimary),
             ],
           ),
         ),
@@ -316,35 +326,53 @@ class _GalleryPageState extends State<GalleryPage> {
     );
   }
 
-  Widget _buildHeader() {
+  Widget _buildHeader(double topInset) {
     return Container(
       width: double.infinity,
       color: Colors.white,
-      padding: const EdgeInsets.fromLTRB(16, 14, 10, 10),
+      padding: EdgeInsets.fromLTRB(18, topInset + 12, 14, 10),
       child: Row(
         children: <Widget>[
           const Expanded(
             child: Text(
               '旅行相册',
               style: TextStyle(
-                fontSize: 19,
-                fontWeight: FontWeight.bold,
+                fontSize: 24,
+                fontWeight: FontWeight.w800,
                 color: _kInk,
+                letterSpacing: -0.2,
               ),
             ),
           ),
           if (_archivedCount > 0)
-            Text(
-              archiveLabel(_archivedCount),
-              key: const Key('archive-count'),
-              style: const TextStyle(fontSize: 11, color: _kPrimary),
+            Container(
+              margin: const EdgeInsets.only(right: 8),
+              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+              decoration: BoxDecoration(
+                color: const Color(0xFFEEECFF),
+                borderRadius: BorderRadius.circular(999),
+              ),
+              child: Text(
+                archiveLabel(_archivedCount),
+                key: const Key('archive-count'),
+                style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: _kPrimary),
+              ),
             ),
-          const SizedBox(width: 6),
           TextButton(
             key: const Key('manage-button'),
             onPressed: _onManage,
-            style: TextButton.styleFrom(foregroundColor: _kPrimary),
-            child: Text(_manageLabel(), style: const TextStyle(fontSize: 12)),
+            style: TextButton.styleFrom(
+              foregroundColor: _kPrimary,
+              backgroundColor: const Color(0xFFF3F1FF),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+              minimumSize: Size.zero,
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(999)),
+            ),
+            child: Text(
+              _manageLabel(),
+              style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+            ),
           ),
         ],
       ),
@@ -354,50 +382,69 @@ class _GalleryPageState extends State<GalleryPage> {
   Widget _buildModeBar() {
     return Container(
       width: double.infinity,
-      color: Colors.white,
-      padding: const EdgeInsets.fromLTRB(14, 0, 14, 10),
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+      decoration: const BoxDecoration(
+        color: Colors.white,
+        border: Border(bottom: BorderSide(color: _kLine, width: 0.8)),
+      ),
       child: Row(
         children: <Widget>[
-          for (final GalleryMode mode in GalleryMode.values)
-            Padding(
-              padding: const EdgeInsets.only(right: 6),
-              child: ChoiceChip(
-                key: Key('mode-${mode.name}'),
-                label: Text(
-                  _modeLabel(mode),
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: _mode == mode ? Colors.white : _kSub,
-                  ),
-                ),
-                labelStyle: const TextStyle(fontSize: 12),
-                showCheckmark: false,
-                selected: _mode == mode,
-                selectedColor: _kPrimary,
-                backgroundColor: _kChipOff,
-                onSelected: (bool _) => _setMode(mode),
-              ),
+          Container(
+            padding: const EdgeInsets.all(3),
+            decoration: BoxDecoration(
+              color: _kChipOff,
+              borderRadius: BorderRadius.circular(999),
             ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                for (final GalleryMode mode in GalleryMode.values)
+                  GestureDetector(
+                    key: Key('mode-${mode.name}'),
+                    onTap: () => _setMode(mode),
+                    child: AnimatedContainer(
+                      duration: const Duration(milliseconds: 200),
+                      curve: Curves.easeOutCubic,
+                      padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 6),
+                      decoration: BoxDecoration(
+                        color: _mode == mode ? Colors.white : Colors.transparent,
+                        borderRadius: BorderRadius.circular(999),
+                        boxShadow: _mode == mode
+                            ? [
+                                BoxShadow(
+                                  color: Colors.black.withValues(alpha: 0.06),
+                                  blurRadius: 6,
+                                  offset: const Offset(0, 2),
+                                ),
+                              ]
+                            : null,
+                      ),
+                      child: Text(
+                        _modeLabel(mode),
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: _mode == mode ? FontWeight.w800 : FontWeight.w600,
+                          color: _mode == mode ? _kInk : _kSub,
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
           const Spacer(),
           if (_mode != GalleryMode.browse)
             Text(
               countLabel(_selected.length),
               key: const Key('selection-count'),
-              style: const TextStyle(fontSize: 11, color: _kPrimary),
+              style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: _kPrimary),
+            )
+          else if (_entries.isNotEmpty)
+            Text(
+              '共 ${_entries.length} 张',
+              style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: _kSub),
             ),
         ],
-      ),
-    );
-  }
-
-  Widget _buildHint() {
-    return Container(
-      width: double.infinity,
-      color: _kBg,
-      padding: const EdgeInsets.fromLTRB(16, 8, 16, 2),
-      child: Text(
-        _hint(),
-        style: const TextStyle(fontSize: 11, color: _kSub, height: 1.45),
       ),
     );
   }
@@ -405,23 +452,34 @@ class _GalleryPageState extends State<GalleryPage> {
   /// 拍照入口没有真实相机实现 → 明确标注「原型示意」并给诚实反馈。
   Widget _buildPrototypeActions() {
     return Padding(
-      padding: const EdgeInsets.fromLTRB(10, 2, 14, 0),
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 2),
       child: Row(
         children: <Widget>[
-          TextButton.icon(
+          InkWell(
             key: const Key('camera-prototype'),
-            onPressed: _onCameraTap,
-            icon: const Icon(Icons.photo_camera_outlined, size: 15, color: _kSub),
-            label: const Text(
-              '拍照（原型示意）',
-              style: TextStyle(fontSize: 11, color: _kSub),
+            onTap: _onCameraTap,
+            borderRadius: BorderRadius.circular(999),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(999),
+                border: Border.all(color: _kLine),
+              ),
+              child: const Row(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  Icon(Icons.photo_camera_outlined, size: 14, color: _kSub),
+                  SizedBox(width: 5),
+                  Text(
+                    '拍照（原型示意）',
+                    style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: _kSub),
+                  ),
+                ],
+              ),
             ),
           ),
           const Spacer(),
-          Text(
-            '共 ${_entries.length} 张',
-            style: const TextStyle(fontSize: 11, color: _kSub),
-          ),
         ],
       ),
     );
@@ -430,12 +488,16 @@ class _GalleryPageState extends State<GalleryPage> {
   Widget _buildNotice() {
     return Container(
       width: double.infinity,
-      color: const Color(0xFFF0EEFF),
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+      margin: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+      decoration: BoxDecoration(
+        color: const Color(0xFFF0EEFF),
+        borderRadius: BorderRadius.circular(12),
+      ),
       child: Text(
         _notice,
         key: const Key('gallery-notice'),
-        style: const TextStyle(fontSize: 11, color: _kInk),
+        style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: _kInk),
       ),
     );
   }
@@ -577,10 +639,19 @@ class _GalleryPageState extends State<GalleryPage> {
     return Container(
       key: const Key('select-tray'),
       width: double.infinity,
-      padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
-      decoration: const BoxDecoration(
+      margin: EdgeInsets.fromLTRB(12, 4, 12, MediaQuery.of(context).padding.bottom + 88),
+      padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+      decoration: BoxDecoration(
         color: Colors.white,
-        border: Border(top: BorderSide(color: _kLine)),
+        borderRadius: BorderRadius.circular(22),
+        border: Border.all(color: _kLine),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.08),
+            blurRadius: 18,
+            offset: const Offset(0, 6),
+          ),
+        ],
       ),
       child: Row(
         children: <Widget>[
