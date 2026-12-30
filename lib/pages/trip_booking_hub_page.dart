@@ -5,9 +5,11 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../models/trip_models.dart';
 import '../providers/trip_provider.dart';
+import '../services/api_client.dart';
 import '../theme/app_colors.dart';
 import '../utils/booking_manifest.dart';
 import '../utils/cost_aggregator.dart';
+import '../utils/ota_affiliate_center.dart';
 
 /// 一站式预订与票务凭证管家页
 ///
@@ -304,6 +306,15 @@ class _TripBookingHubPageState extends State<TripBookingHubPage> {
     );
   }
 
+  Color _platformColor(String platform) => switch (platform) {
+        'ctrip' => OtaPlatformId.ctrip.brandColor,
+        'qunar' => OtaPlatformId.qunar.brandColor,
+        'meituan' => OtaPlatformId.meituan.textColor,
+        'fliggy' => OtaPlatformId.fliggy.brandColor,
+        'railway12306' => OtaPlatformId.railway12306.brandColor,
+        _ => AppColors.primaryInk,
+      };
+
   Widget _linksRow(String itemTitle, List<BookingPlatformLink> links, VoidCallback onEditVoucher) {
     return Padding(
       padding: const EdgeInsets.only(top: 10),
@@ -314,11 +325,14 @@ class _TripBookingHubPageState extends State<TripBookingHubPage> {
           for (final link in links)
             OutlinedButton.icon(
               onPressed: () => _openPlatformLink(itemTitle, link),
-              icon: const Icon(Icons.open_in_new_rounded, size: 13),
-              label: Text(link.label, style: const TextStyle(fontSize: 11.5)),
+              icon: Icon(Icons.open_in_new_rounded, size: 13, color: _platformColor(link.platform)),
+              label: Text(
+                link.label,
+                style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: _platformColor(link.platform)),
+              ),
               style: OutlinedButton.styleFrom(
-                foregroundColor: AppColors.primaryInk,
-                side: const BorderSide(color: AppColors.cardLine),
+                foregroundColor: _platformColor(link.platform),
+                side: BorderSide(color: _platformColor(link.platform).withValues(alpha: 0.35)),
                 padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                 minimumSize: Size.zero,
                 tapTargetSize: MaterialTapTargetSize.shrinkWrap,
@@ -521,8 +535,18 @@ class _TripBookingHubPageState extends State<TripBookingHubPage> {
       );
       if (go != true) return;
     }
+    final targetUrl = link.needsConfirm
+        ? await ApiClient.recordAffiliateClick(
+            platform: link.platform,
+            kind: 'booking_hub',
+            tripId: widget.trip.id,
+            itemName: itemTitle,
+            source: 'booking_hub',
+            targetUrl: link.url,
+          )
+        : link.url;
     try {
-      await launchUrl(Uri.parse(link.url), mode: LaunchMode.externalApplication);
+      await launchUrl(Uri.parse(targetUrl), mode: LaunchMode.externalApplication);
     } catch (_) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(

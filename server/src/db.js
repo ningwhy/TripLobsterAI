@@ -94,6 +94,24 @@ export function openDb(file) {
       updated_at INTEGER NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_schedules_route ON transport_schedules(vehicle, from_city, to_city, dep_time);
+
+    CREATE TABLE IF NOT EXISTS affiliate_clicks (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      platform TEXT NOT NULL,
+      kind TEXT NOT NULL,
+      trip_id TEXT,
+      location_id TEXT,
+      item_name TEXT NOT NULL DEFAULT '',
+      city TEXT NOT NULL DEFAULT '',
+      dep_city TEXT NOT NULL DEFAULT '',
+      arr_city TEXT NOT NULL DEFAULT '',
+      target_date TEXT NOT NULL DEFAULT '',
+      source TEXT NOT NULL DEFAULT 'unknown',
+      target_url TEXT NOT NULL DEFAULT '',
+      created_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_affiliate_clicks_time ON affiliate_clicks(created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_affiliate_clicks_platform ON affiliate_clicks(platform, kind);
   `);
   return db;
 }

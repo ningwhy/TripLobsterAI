@@ -6,6 +6,7 @@
 //   2. 生成携带精确日期、城市、人数的多平台深链（携程 / 美团 / 飞猪 / 12306 / 高德）；
 //   3. 严格遵守数据诚实三铁律：不伪造实时库存与假支付；仅在配置企业联盟密钥时标记 affiliateLivePriceEnabled。
 import { addDays } from './planner.js';
+import { decorateAffiliateUrl } from './affiliate.js';
 
 function isoDateOf(raw) {
   const s = String(raw || '').trim();
@@ -44,10 +45,12 @@ export function buildContextualLinks({ kind, name = '', city = '', depCity = '',
       checkIn ? `checkIn=${encodeURIComponent(checkIn)}` : '',
       checkOut ? `checkOut=${encodeURIComponent(checkOut)}` : '',
     ].filter(Boolean).join('&');
+    const qunarUrl = `https://touch.qunar.com/hotel/hotellist?city=${cityEnc}&keywords=${kw}${checkIn ? `&checkInDate=${encodeURIComponent(checkIn)}` : ''}${checkOut ? `&checkOutDate=${encodeURIComponent(checkOut)}` : ''}`;
     return [
-      { platform: 'ctrip', label: '携程酒店', url: `https://m.ctrip.com/webapp/hotel/list?${query}` },
-      { platform: 'meituan', label: '美团酒店比价', url: `https://i.meituan.com/s/${encodeURIComponent(`${city} ${name}`.trim())}` },
-      { platform: 'fliggy', label: '飞猪酒店', url: `https://h5.m.taobao.com/trip/hotel/searchlist/index.html?${query}` },
+      { platform: 'ctrip', label: '携程酒店', url: decorateAffiliateUrl('ctrip', `https://m.ctrip.com/webapp/hotel/list?${query}`) },
+      { platform: 'qunar', label: '去哪儿酒店', url: decorateAffiliateUrl('qunar', qunarUrl) },
+      { platform: 'meituan', label: '美团酒店比价', url: decorateAffiliateUrl('meituan', `https://i.meituan.com/s/${encodeURIComponent(`${city} ${name}`.trim())}`) },
+      { platform: 'fliggy', label: '飞猪酒店', url: decorateAffiliateUrl('fliggy', `https://h5.m.taobao.com/trip/hotel/searchlist/index.html?${query}`) },
       { platform: 'amap', label: '高德位置与周边', url: `https://uri.amap.com/search?keyword=${encodeURIComponent(`${city} ${name}`.trim())}` },
     ];
   }
@@ -58,12 +61,22 @@ export function buildContextualLinks({ kind, name = '', city = '', depCity = '',
         {
           platform: 'ctrip',
           label: '携程机票',
-          url: `https://m.ctrip.com/html5/flight/swift/index?dcity=${depEnc}&acity=${arrEnc}${date ? `&ddate=${encodeURIComponent(date)}` : ''}`,
+          url: decorateAffiliateUrl('ctrip', `https://m.ctrip.com/html5/flight/swift/index?dcity=${depEnc}&acity=${arrEnc}${date ? `&ddate=${encodeURIComponent(date)}` : ''}`),
+        },
+        {
+          platform: 'qunar',
+          label: '去哪儿机票',
+          url: decorateAffiliateUrl('qunar', `https://touch.qunar.com/flight/domestic/list?depCity=${depEnc}&arrCity=${arrEnc}${date ? `&depDate=${encodeURIComponent(date)}` : ''}`),
         },
         {
           platform: 'fliggy',
           label: '飞猪机票',
-          url: `https://h5.m.taobao.com/trip/flight/search/index.html?depCityName=${depEnc}&arrCityName=${arrEnc}${date ? `&depDate=${encodeURIComponent(date)}` : ''}`,
+          url: decorateAffiliateUrl('fliggy', `https://h5.m.taobao.com/trip/flight/search/index.html?depCityName=${depEnc}&arrCityName=${arrEnc}${date ? `&depDate=${encodeURIComponent(date)}` : ''}`),
+        },
+        {
+          platform: 'meituan',
+          label: '美团机票',
+          url: decorateAffiliateUrl('meituan', `https://i.meituan.com/s/${encodeURIComponent(`${depCity}到${arrCity} 机票`.trim())}`),
         },
       ];
     }
@@ -73,12 +86,22 @@ export function buildContextualLinks({ kind, name = '', city = '', depCity = '',
         {
           platform: 'ctrip',
           label: `携程${label}`,
-          url: `https://m.ctrip.com/webapp/bus/?from=${depEnc}&to=${arrEnc}${date ? `&date=${encodeURIComponent(date)}` : ''}`,
+          url: decorateAffiliateUrl('ctrip', `https://m.ctrip.com/webapp/bus/?from=${depEnc}&to=${arrEnc}${date ? `&date=${encodeURIComponent(date)}` : ''}`),
+        },
+        {
+          platform: 'qunar',
+          label: `去哪儿${label}`,
+          url: decorateAffiliateUrl('qunar', `https://touch.qunar.com/bus/list?from=${depEnc}&to=${arrEnc}${date ? `&date=${encodeURIComponent(date)}` : ''}`),
         },
         {
           platform: 'fliggy',
           label: `飞猪${label}`,
-          url: `https://h5.m.taobao.com/trip/bus/search/index.html?depCity=${depEnc}&arrCity=${arrEnc}${date ? `&depDate=${encodeURIComponent(date)}` : ''}`,
+          url: decorateAffiliateUrl('fliggy', `https://h5.m.taobao.com/trip/bus/search/index.html?depCity=${depEnc}&arrCity=${arrEnc}${date ? `&depDate=${encodeURIComponent(date)}` : ''}`),
+        },
+        {
+          platform: 'meituan',
+          label: `美团${label}`,
+          url: decorateAffiliateUrl('meituan', `https://i.meituan.com/s/${encodeURIComponent(`${depCity}到${arrCity} ${label}`.trim())}`),
         },
       ];
     }
@@ -92,12 +115,22 @@ export function buildContextualLinks({ kind, name = '', city = '', depCity = '',
       {
         platform: 'ctrip',
         label: '携程火车票',
-        url: `https://m.ctrip.com/webapp/train/v2/index?departCityName=${depEnc}&arriveCityName=${arrEnc}${date ? `&departDate=${encodeURIComponent(date)}` : ''}`,
+        url: decorateAffiliateUrl('ctrip', `https://m.ctrip.com/webapp/train/v2/index?departCityName=${depEnc}&arriveCityName=${arrEnc}${date ? `&departDate=${encodeURIComponent(date)}` : ''}`),
+      },
+      {
+        platform: 'qunar',
+        label: '去哪儿火车票',
+        url: decorateAffiliateUrl('qunar', `https://touch.qunar.com/train/list?startStation=${depEnc}&endStation=${arrEnc}${date ? `&date=${encodeURIComponent(date)}` : ''}`),
       },
       {
         platform: 'fliggy',
         label: '飞猪火车票',
-        url: `https://h5.m.taobao.com/trip/train/search/index.html?depCity=${depEnc}&arrCity=${arrEnc}${date ? `&depDate=${encodeURIComponent(date)}` : ''}`,
+        url: decorateAffiliateUrl('fliggy', `https://h5.m.taobao.com/trip/train/search/index.html?depCity=${depEnc}&arrCity=${arrEnc}${date ? `&depDate=${encodeURIComponent(date)}` : ''}`),
+      },
+      {
+        platform: 'meituan',
+        label: '美团火车票',
+        url: decorateAffiliateUrl('meituan', `https://i.meituan.com/s/${encodeURIComponent(`${depCity}到${arrCity} 火车票`.trim())}`),
       },
     ];
   }
@@ -107,12 +140,22 @@ export function buildContextualLinks({ kind, name = '', city = '', depCity = '',
     {
       platform: 'ctrip',
       label: '携程门票',
-      url: `https://piao.ctrip.com/ticket/list?keyword=${encodeURIComponent(`${city} ${name}`.trim())}`,
+      url: decorateAffiliateUrl('ctrip', `https://piao.ctrip.com/ticket/list?keyword=${encodeURIComponent(`${city} ${name}`.trim())}`),
+    },
+    {
+      platform: 'qunar',
+      label: '去哪儿门票',
+      url: decorateAffiliateUrl('qunar', `https://touch.piao.qunar.com/touch/list.htm?keyword=${encodeURIComponent(`${city} ${name}`.trim())}`),
     },
     {
       platform: 'meituan',
       label: '美团门票/团购',
-      url: `https://www.meituan.com/s/${encodeURIComponent(`${city} ${name}`.trim())}`,
+      url: decorateAffiliateUrl('meituan', `https://www.meituan.com/s/${encodeURIComponent(`${city} ${name}`.trim())}`),
+    },
+    {
+      platform: 'fliggy',
+      label: '飞猪门票',
+      url: decorateAffiliateUrl('fliggy', `https://h5.m.taobao.com/trip/ticket/search/index.html?keyword=${encodeURIComponent(`${city} ${name}`.trim())}`),
     },
     {
       platform: 'amap',
@@ -367,7 +410,14 @@ export function buildBookingManifest(trip) {
       pendingCount,
       notNeededCount,
       confirmedManualTotal,
-      affiliateLivePriceEnabled: Boolean(process.env.CTRIP_UNION_KEY || process.env.FLIGGY_APP_KEY),
+      affiliateLivePriceEnabled: Boolean(
+        process.env.CTRIP_UNION_KEY ||
+        process.env.CTRIP_UNION_SID ||
+        process.env.QUNAR_UNION_ID ||
+        process.env.MEITUAN_UNION_SID ||
+        process.env.FLIGGY_APP_KEY ||
+        process.env.FLIGGY_PID
+      ),
       disclaimer: '外部预订将在对应平台完成；填写已订班次、凭证号或实付金额后可在行程内统一查看与使用',
     },
   };

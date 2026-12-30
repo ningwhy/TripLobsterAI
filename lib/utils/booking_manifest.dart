@@ -282,6 +282,13 @@ class BookingManifestBuilder {
         url: 'https://m.ctrip.com/webapp/hotel/list?$params',
       ),
       BookingPlatformLink(
+        platform: 'qunar',
+        label: '去哪儿酒店',
+        url: 'https://touch.qunar.com/hotel/hotellist?city=$cityEnc&keywords=$kw'
+            '${checkIn.isNotEmpty ? '&checkInDate=${Uri.encodeQueryComponent(checkIn)}' : ''}'
+            '${checkOut.isNotEmpty ? '&checkOutDate=${Uri.encodeQueryComponent(checkOut)}' : ''}',
+      ),
+      BookingPlatformLink(
         platform: 'meituan',
         label: '美团酒店比价',
         url: 'https://i.meituan.com/s/$searchFull',
@@ -318,9 +325,19 @@ class BookingManifestBuilder {
           url: 'https://m.ctrip.com/html5/flight/swift/index?dcity=$dep&acity=$arr&ddate=$dt',
         ),
         BookingPlatformLink(
+          platform: 'qunar',
+          label: '去哪儿机票',
+          url: 'https://touch.qunar.com/flight/domestic/list?depCity=$dep&arrCity=$arr&depDate=$dt',
+        ),
+        BookingPlatformLink(
           platform: 'fliggy',
           label: '飞猪机票',
           url: 'https://h5.m.taobao.com/trip/flight/search/index.html?depCityName=$dep&arrCityName=$arr&depDate=$dt',
+        ),
+        BookingPlatformLink(
+          platform: 'meituan',
+          label: '美团机票',
+          url: 'https://i.meituan.com/s/${Uri.encodeComponent('$depCity到$arrCity 机票')}',
         ),
       ];
     }
@@ -333,9 +350,19 @@ class BookingManifestBuilder {
           url: 'https://m.ctrip.com/webapp/bus/?from=$dep&to=$arr&date=$dt',
         ),
         BookingPlatformLink(
+          platform: 'qunar',
+          label: '去哪儿$noun',
+          url: 'https://touch.qunar.com/bus/list?from=$dep&to=$arr&date=$dt',
+        ),
+        BookingPlatformLink(
           platform: 'fliggy',
           label: '飞猪$noun',
           url: 'https://h5.m.taobao.com/trip/bus/search/index.html?depCity=$dep&arrCity=$arr&depDate=$dt',
+        ),
+        BookingPlatformLink(
+          platform: 'meituan',
+          label: '美团$noun',
+          url: 'https://i.meituan.com/s/${Uri.encodeComponent('$depCity到$arrCity $noun')}',
         ),
       ];
     }
@@ -351,9 +378,19 @@ class BookingManifestBuilder {
         url: 'https://m.ctrip.com/webapp/train/v2/index?departCityName=$dep&arriveCityName=$arr&departDate=$dt',
       ),
       BookingPlatformLink(
+        platform: 'qunar',
+        label: '去哪儿火车票',
+        url: 'https://touch.qunar.com/train/list?startStation=$dep&endStation=$arr&date=$dt',
+      ),
+      BookingPlatformLink(
         platform: 'fliggy',
         label: '飞猪火车票',
         url: 'https://h5.m.taobao.com/trip/train/search/index.html?depCity=$dep&arrCity=$arr&depDate=$dt',
+      ),
+      BookingPlatformLink(
+        platform: 'meituan',
+        label: '美团火车票',
+        url: 'https://i.meituan.com/s/${Uri.encodeComponent('$depCity到$arrCity 火车票')}',
       ),
     ];
   }
@@ -370,9 +407,19 @@ class BookingManifestBuilder {
         url: 'https://piao.ctrip.com/ticket/list?keyword=${Uri.encodeQueryComponent(full)}',
       ),
       BookingPlatformLink(
+        platform: 'qunar',
+        label: '去哪儿门票',
+        url: 'https://touch.piao.qunar.com/touch/list.htm?keyword=${Uri.encodeQueryComponent(full)}',
+      ),
+      BookingPlatformLink(
         platform: 'meituan',
         label: '美团门票/团购',
         url: 'https://www.meituan.com/s/${Uri.encodeComponent(full)}',
+      ),
+      BookingPlatformLink(
+        platform: 'fliggy',
+        label: '飞猪门票',
+        url: 'https://h5.m.taobao.com/trip/ticket/search/index.html?keyword=${Uri.encodeQueryComponent(full)}',
       ),
       BookingPlatformLink(
         platform: 'amap',

@@ -22,6 +22,7 @@ class LocationElementSheet extends StatefulWidget {
   final VoidCallback onNav;
   final VoidCallback onCtrip;
   final VoidCallback onMeituan;
+  final VoidCallback? onOpenCompare;
   final VoidCallback onEditStay;
   final VoidCallback onMoveDay;
   final VoidCallback onRemove;
@@ -40,6 +41,7 @@ class LocationElementSheet extends StatefulWidget {
     required this.onNav,
     required this.onCtrip,
     required this.onMeituan,
+    this.onOpenCompare,
     required this.onEditStay,
     required this.onMoveDay,
     required this.onRemove,
@@ -724,6 +726,16 @@ class _LocationElementSheetState extends State<LocationElementSheet> {
                         widget.onMeituan();
                       },
                     ),
+                    if (widget.onOpenCompare != null)
+                      _linkButton(
+                        Icons.compare_arrows_rounded,
+                        '4平台比价',
+                        const Color(0xFF007C91),
+                        () {
+                          Navigator.pop(context);
+                          widget.onOpenCompare!();
+                        },
+                      ),
                     if (isHotel && widget.onSwitchHotel != null)
                       _linkButton(Icons.swap_calls_rounded, '换一家酒店', CraftPalette.ink, () {
                         Navigator.pop(context);

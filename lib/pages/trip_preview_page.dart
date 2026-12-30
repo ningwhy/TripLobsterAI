@@ -23,9 +23,13 @@ import '../utils/day_anchor.dart';
 import '../utils/element_timeline_engine.dart';
 import '../utils/itinerary_checker.dart';
 import '../utils/itinerary_spring_engine.dart';
+import '../utils/map_track_builder.dart';
+import '../utils/ota_affiliate_center.dart';
 import '../utils/ota_deeplink.dart';
 import '../utils/scenic_zone_grouper.dart';
 import '../providers/trip_provider.dart';
+import '../widgets/map/trip_share_poster_sheet.dart';
+import '../widgets/ota/ota_compare_sheet.dart';
 import '../widgets/timeline/day_anchor_table.dart';
 import '../widgets/timeline/day_cost_bar.dart';
 import '../widgets/timeline/day_group_header.dart';
@@ -361,6 +365,7 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
             ),
             if (_mode == _PreviewMode.go) _buildLiveModePanel(activeDay, activeTimeline),
             if (_mode == _PreviewMode.memory) _buildMemoryModePanel(activeTimeline),
+            if (_mode == _PreviewMode.plan && !_needsRecalc) _buildPlanBookingBar(),
             if (_needsRecalc) _buildRecalcPromptBanner(),
             if (hasNetworkPriceSource)
               PriceRefreshBar(
@@ -1445,6 +1450,7 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
         onNav: () => _openExternal(OtaDeepLink.build(loc, OtaDeepLink.nav)),
         onCtrip: () => _openOta(loc),
         onMeituan: () => _openOtaWith(loc, OtaDeepLink.meituan),
+        onOpenCompare: () => _openCompareForLocation(loc),
         onEditStay: () => _editStay(loc),
         onMoveDay: () => _moveLocationToDay(loc),
         onRemove: () => _removeLocation(loc),
@@ -1483,6 +1489,20 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
                   style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: PreviewColors.ink)),
             ),
             ListTile(
+              leading: const Icon(Icons.auto_awesome_rounded, size: 22, color: OctopusColors.primary),
+              title: const Text('杂志战绩海报 & 一图抄作业（推荐）', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700)),
+              subtitle: const Text('3x 高清出片 · 隐私脱敏 · 真实航迹绘景', style: PreviewText.cardMeta),
+              onTap: () {
+                Navigator.pop(ctx);
+                final built = MapTrackBuilder.buildInstantTracks(widget.trip);
+                TripSharePosterSheet.show(
+                  context,
+                  trip: widget.trip,
+                  tracks: built.tracks,
+                );
+              },
+            ),
+            ListTile(
               leading: const Icon(Icons.satellite_alt_rounded, size: 22, color: Color(0xFF5B9BD5)),
               title: const Text('卫星路线图', style: TextStyle(fontSize: 14)),
               subtitle: const Text('卫星底图 + 真实路线，硬核风', style: PreviewText.cardMeta),
@@ -1504,6 +1524,117 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
           ],
         ),
       ),
+    );
+  }
+
+  Widget _buildPlanBookingBar() {
+    final manifest = BookingManifestBuilder.build(widget.trip);
+    if (manifest.pendingCount <= 0) return const SizedBox.shrink();
+    return Material(
+      color: const Color(0xFFFFF8EC),
+      child: InkWell(
+        onTap: () => _openBookingHub(),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+          decoration: const BoxDecoration(
+            border: Border(bottom: BorderSide(color: Color(0xFFF3E2C0))),
+          ),
+          child: Row(
+            children: [
+              const Text('🎫', style: TextStyle(fontSize: 14)),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  '待备齐 ${manifest.pendingCount} 项票务/酒店',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                    color: Color(0xFF8A5A00),
+                  ),
+                ),
+              ),
+              const Text(
+                '四平台比价预订 ›',
+                style: TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w800,
+                  color: OctopusColors.primaryInk,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _openCompareForLocation(Location loc, {Location? previousLocation}) {
+    TripDay? foundDay;
+    Location? foundPrev = previousLocation;
+    for (final d in _days) {
+      final idx = d.locations.indexWhere((l) => l.id == loc.id);
+      if (idx >= 0) {
+        foundDay = d;
+        if (foundPrev == null && idx > 0) foundPrev = d.locations[idx - 1];
+        break;
+      }
+    }
+    final offers = OtaAffiliateCenter.buildForLocation(
+      location: loc,
+      trip: widget.trip,
+      day: foundDay,
+      previousLocation: foundPrev,
+    );
+    final isTransit = loc.transport?.scope == TransportScope.intercity;
+    final dateStr = foundDay != null
+        ? '${foundDay.date.year}-${foundDay.date.month.toString().padLeft(2, '0')}-${foundDay.date.day.toString().padLeft(2, '0')}'
+        : '';
+    final depCity = foundPrev?.city ?? foundPrev?.cityName ?? widget.trip.homeLocation?.city ?? '';
+    final arrCity = loc.city ?? loc.cityName;
+    final title = isTransit
+        ? '${depCity.isNotEmpty ? '$depCity → ' : ''}${arrCity.isNotEmpty ? arrCity : loc.name}'
+            '${loc.transport?.flightNumber?.isNotEmpty == true ? ' · ${loc.transport!.flightNumber}' : ''}'
+        : loc.name;
+    final contextParts = <String>[
+      if (dateStr.isNotEmpty) dateStr,
+      '${widget.trip.adults}大${widget.trip.children > 0 ? '${widget.trip.children}小' : ''}',
+      if (loc.type == LocationType.hotel) '${widget.trip.rooms}间',
+    ];
+    final provider = context.read<TripProvider>();
+
+    OtaCompareSheet.show(
+      context,
+      title: title,
+      contextLine: contextParts.join(' · '),
+      offers: offers,
+      tripId: widget.trip.id,
+      locationId: loc.id,
+      city: arrCity,
+      depCity: depCity,
+      arrCity: arrCity,
+      date: dateStr,
+      source: isTransit ? 'transit_edge' : 'location_sheet',
+      initialCost: loc.manualCost,
+      initialVoucher: loc.voucherCode,
+      onBookedConfirmed: (actualCost, voucher, platformName) {
+        loc.bookingStatus = BookingItemStatus.booked;
+        if (actualCost != null && actualCost >= 0) loc.manualCost = actualCost;
+        if (voucher != null && voucher.isNotEmpty) loc.voucherCode = voucher;
+        _persistDays(_days);
+        provider.updateTrip(widget.trip);
+        if (mounted) {
+          setState(_anchor.markDirty);
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                platformName != null ? '已标记在$platformName订妥并同步行程' : '已标记订妥并同步行程',
+              ),
+            ),
+          );
+        }
+      },
     );
   }
 
@@ -1567,7 +1698,7 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
       isScrollControlled: true,
       backgroundColor: CraftPalette.canvas,
       shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
-      builder: (_) => TransportEdgeSheet(
+      builder: (sheetCtx) => TransportEdgeSheet(
         targetLocation: loc,
         previousLocation: prevLoc,
         fallbackFromCity: widget.trip.homeLocation?.city,
@@ -1577,7 +1708,10 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
         onOpenPhotos: edgeId != null
             ? () => _openPhotoAlbum(initialTransportId: edgeId)
             : null,
-        onOpenBookingUrl: () => _openOta(loc),
+        onOpenBookingUrl: () {
+          Navigator.pop(sheetCtx);
+          _openCompareForLocation(loc, previousLocation: prevLoc);
+        },
       ),
     );
     if (result == null || !mounted) return;

@@ -480,6 +480,62 @@ class ApiClient {
     return Map<String, dynamic>.from(data);
   }
 
+  // ---------- OTA 联盟归因与真实地图轨迹 ----------
+  /// 非阻塞记录 OTA 联盟外跳点击，返回服务端注入联盟参数后的 URL（失败时返回原始 URL）
+  static Future<String> recordAffiliateClick({
+    required String platform,
+    required String kind,
+    String? tripId,
+    String? locationId,
+    String itemName = '',
+    String city = '',
+    String depCity = '',
+    String arrCity = '',
+    String date = '',
+    String source = 'app',
+    required String targetUrl,
+  }) async {
+    try {
+      final data = await _request(
+        'POST',
+        '/api/affiliate/click',
+        body: {
+          'platform': platform,
+          'kind': kind,
+          if (tripId != null) 'tripId': tripId,
+          if (locationId != null) 'locationId': locationId,
+          'itemName': itemName,
+          'city': city,
+          'depCity': depCity,
+          'arrCity': arrCity,
+          'date': date,
+          'source': source,
+          'targetUrl': targetUrl,
+        },
+        timeout: const Duration(milliseconds: 1500),
+        retries: 0,
+      );
+      final decorated = (data?['decoratedUrl'] as String?)?.trim();
+      return (decorated != null && decorated.isNotEmpty) ? decorated : targetUrl;
+    } catch (_) {
+      return targetUrl;
+    }
+  }
+
+  /// 获取基于高德 GCJ-02 真实路网折线与跨城弧线的行程地图轨迹
+  static Future<Map<String, dynamic>> fetchTripMapTracks(
+    List<Map<String, dynamic>> segments,
+  ) async {
+    final data = await _request(
+      'POST',
+      '/api/map/trip-tracks',
+      body: {'segments': segments},
+      timeout: const Duration(seconds: 25),
+      retries: 0,
+    );
+    return Map<String, dynamic>.from(data);
+  }
+
   // ---------- 健康检查 ----------
   static Future<bool> health() async {
     try {
