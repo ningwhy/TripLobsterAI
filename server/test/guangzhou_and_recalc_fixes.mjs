@@ -1,7 +1,7 @@
 // 回归测试：广州5日游编排 + 度假酒店 + 去停业/去酒店混入 + 单边算路 + recalcTrip 三大修复
 import { runFiveStagePipeline } from '../src/pipeline.js';
 import { recalcTrip, computeEdgeRoute } from '../src/multiCity.js';
-import { haversineKm, VEHICLE_CONF, INTERESTS, PER_DAY_CAP, fmt, toMin, addDays, extractHints } from '../src/planner.js';
+import { findHotels, haversineKm, VEHICLE_CONF, INTERESTS, PER_DAY_CAP, fmt, toMin, addDays, extractHints } from '../src/planner.js';
 import { classifyPoiArchetype } from '../src/springStay.js';
 
 const baseStay = (poi) => classifyPoiArchetype(poi).normal;
@@ -386,6 +386,53 @@ try {
   got400 = e.status === 400;
 }
 check('R4 computeEdgeRoute 缺少坐标准确返回 400', got400);
+
+// 3. 官方度假酒店识别：假借括号「(长隆北门店)」的公寓绝不能骗取官方度假酒店加分；连续两晚长隆自动连住
+const twoNightResortDeps = makeGzDeps({
+  days: [
+    {
+      day: 1,
+      theme: '长隆欢乐世界',
+      attractions: [{ name: '广州长隆欢乐世界', isFullDay: true }],
+      shopping: [],
+      restaurants: [{ meal: 'dinner', name: '点都德' }],
+      hotelArea: { keyword: '广州长隆', reason: '园内' },
+    },
+    {
+      day: 2,
+      theme: '长隆野生动物世界',
+      attractions: [{ name: '广州长隆野生动物世界', isFullDay: true }],
+      shopping: [],
+      restaurants: [{ meal: 'dinner', name: '陶陶居' }],
+      hotelArea: { keyword: '广州长隆', reason: '园内' },
+    },
+    {
+      day: 3,
+      theme: '返程',
+      attractions: [{ name: '陈家祠' }],
+      shopping: [],
+      restaurants: [{ meal: 'lunch', name: '广州酒家' }],
+      hotelArea: null,
+    },
+  ],
+});
+const resort2Res = await runFiveStagePipeline(
+  {
+    city: '广州',
+    days: 3,
+    startDate: '2026-05-02',
+    pace: 'normal',
+    tripMode: 'pureTransit',
+    adults: 2,
+    children: 1,
+    budget: 'comfort',
+  },
+  twoNightResortDeps,
+);
+const r2d1Hotel = resort2Res.trip.days[0].locations.find((l) => l.boundaryRole === 'nightStay');
+const r2d2Hotel = resort2Res.trip.days[1].locations.find((l) => l.boundaryRole === 'nightStay');
+check('G8 连续两晚同一主题度假区（长隆）自动连住同一家官方度假酒店',
+  r2d1Hotel?.name === '广州长隆熊猫酒店' && r2d2Hotel?.name === '广州长隆熊猫酒店' && r2d2Hotel?.stayNote === '连住');
 
 console.log(`\nSummary: ${passed} passed, ${failed} failed`);
 if (failed > 0) process.exit(1);

@@ -10,6 +10,11 @@ import { querySchedules } from './schedules.js';
 
 const CLOSED_STATUS_RE = /暂停营业|停止营业|歇业|停业|已关闭|装修中/;
 const LOW_END_HOTEL_RE = /小筑|招待所|旅社|青年旅舍|青旅|日租|钟点房|网吧|电竞|集市店/;
+const APARTMENT_HOTEL_RE = /公寓|民宿|客栈|青年旅舍|青旅|日租|钟点房|招待所|旅社|小筑/;
+const RESORT_OFFICIAL_EXTRAS = {
+  迪士尼: ['玩具总动员酒店'],
+  环球: ['诺金度假酒店'],
+};
 const RESORT_BRANDS = ['长隆', '迪士尼', '环球影城', '环球度假区', '海洋王国', '海昌海洋公园', '方特', '乐高乐园'];
 
 function extractResortKeyword(text = '') {
@@ -1388,13 +1393,40 @@ async function segmentMinutes(from, to, city, mode = 'transit', { departClock = 
       strategy: '0',
       extensions: 'base',
     });
-    const t0 = data?.route?.transits?.[0];
+    const transits = Array.isArray(data?.route?.transits) ? data.route.transits.slice(0, 5) : [];
+    const scoredTransits = transits
+      .map((cand) => {
+        const dur = parseInt(cand?.duration, 10);
+        if (!Number.isFinite(dur) || dur <= 0) return null;
+        const segs = Array.isArray(cand?.segments) ? cand.segments : [];
+        const hasRail = segs.some((seg) => {
+          const bl = seg?.bus?.buslines?.[0];
+          return Boolean(seg?.railway?.name) || (bl && /地铁|轨道|轻轨|磁浮|市域|APM|有轨/.test(`${bl.type || ''}${bl.name || ''}`));
+        });
+        return { cand, dur, hasRail, score: dur + (hasRail ? -300 : 600) };
+      })
+      .filter(Boolean)
+      .sort((a, b) => a.score - b.score);
+
+    const t0 = scoredTransits[0]?.cand || data?.route?.transits?.[0];
     const t = parseInt(t0?.duration, 10);
     const d = parseFloat(t0?.distance);
     if (Number.isFinite(t)) {
+      const transitMinutes = Math.max(5, Math.round(t / 60));
+      // 超慢公交自动降级打车守卫（仅在自动 transit 模式、非用户显式强选地铁/公交时触发）
+      const slowTransit =
+        !explicitMode &&
+        effectiveMode === 'transit' &&
+        (transitMinutes > 105 || (clockOfDay !== null && clockOfDay >= 20 * 60 + 15 && transitMinutes > 75));
+      if (slowTransit) {
+        const tx = await queryDriving(true);
+        if (tx && tx.minutes < transitMinutes * 0.55) {
+          return { ...tx, mode: 'transit' };
+        }
+      }
       const detail = buildTransitSummary(t0, data?.route);
       return {
-        minutes: Math.max(5, Math.round(t / 60)),
+        minutes: transitMinutes,
         mode: 'transit',
         subMode: explicitMode === 'subway' || explicitMode === 'bus' ? explicitMode : detail.subMode,
         km: Number.isFinite(d) ? d / 1000 : distKm,
@@ -1850,7 +1882,11 @@ async function findHotels(anchors, budgetKey, party, { resortKeyword = null, cit
 
     const isOfficialResortHotel = (h) => {
       if (!inferredResort) return false;
-      if (!String(h.name || '').includes(inferredResort)) return false;
+      const fullName = String(h.name || '');
+      if (APARTMENT_HOTEL_RE.test(fullName)) return false;
+      const mainName = fullName.replace(/[（(][^()（）]*[)）]/g, '');
+      const extraMatches = (RESORT_OFFICIAL_EXTRAS[inferredResort] || []).some((kw) => mainName.includes(kw));
+      if (!mainName.includes(inferredResort) && !extraMatches) return false;
       return Math.min(...anchors.map((a) => haversineKm(h, a.poi))) <= 4.5;
     };
 
@@ -1897,9 +1933,10 @@ async function findHotels(anchors, budgetKey, party, { resortKeyword = null, cit
       const starScore = officialResort
         ? 1
         : (star == null ? 0.4 : targetStars.includes(star) ? 1 : Math.min(Math.abs(star - targetStars[0]), Math.abs(star - targetStars[1])) === 1 ? 0.6 : 0.2);
-      const familyBonus = party.children > 0 && /亲子|家庭|套房|公寓|熊猫/.test(h.name) ? 0.12 : 0;
+      const familyBonus = party.children > 0 && /亲子|家庭|套房|熊猫|乐园|儿童/.test(h.name) ? 0.12 : 0;
+      const apartmentPenalty = budgetKey !== 'economy' && APARTMENT_HOTEL_RE.test(h.name || '') ? -0.18 : 0;
       const resortBonus = officialResort ? 0.40 : 0;
-      const total = 0.45 * posScore + 0.3 * ratingScore + 0.15 * starScore + familyBonus + resortBonus;
+      const total = 0.45 * posScore + 0.3 * ratingScore + 0.15 * starScore + familyBonus + resortBonus + apartmentPenalty;
 
       const nearest = Math.min(...anchors.map((a) => haversineKm(h, a.poi)));
       const bits = [`位置${posScore >= 0.66 ? '优' : posScore >= 0.33 ? '良' : '一般'}·距行程点${nearest.toFixed(1)}km`];
