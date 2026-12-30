@@ -12,7 +12,9 @@ import '../utils/itinerary_checker.dart';
 import '../utils/itinerary_spring_engine.dart';
 import '../utils/ota_deeplink.dart';
 import '../utils/scenic_zone_grouper.dart';
+import '../utils/element_timeline_engine.dart';
 import '../widgets/timeline/location_element_sheet.dart';
+import '../widgets/timeline/transport_edge_sheet.dart';
 import 'local_guide_page.dart';
 import 'location_search_page.dart';
 import 'trip_photo_album_page.dart';
@@ -549,7 +551,7 @@ class _ZonePlayPlanPageState extends State<ZonePlayPlanPage> {
                 ),
 
                 for (var idx = 0; idx < zoneSlots.length; idx++) ...[
-                  if (idx > 0) _buildInternalConnector(zoneSlots[idx]),
+                  if (idx > 0) _buildInternalConnector(zoneSlots[idx - 1].location, zoneSlots[idx]),
                   _buildSubStopCard(idx + 1, zoneSlots[idx]),
                 ],
 
@@ -572,7 +574,68 @@ class _ZonePlayPlanPageState extends State<ZonePlayPlanPage> {
     );
   }
 
-  Widget _buildInternalConnector(ItinerarySlot slot) {
+  Future<void> _editInternalEdge(Location prevLoc, Location targetLoc) async {
+    final result = await showModalBottomSheet<TransportEdgeEditResult>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: CraftPalette.canvas,
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
+      builder: (_) => TransportEdgeSheet(
+        targetLocation: targetLoc,
+        previousLocation: prevLoc,
+        fallbackFromCity: widget.trip.homeLocation?.city,
+        initialBookingStatus: targetLoc.bookingStatus,
+        initialVoucherCode: targetLoc.voucherCode,
+      ),
+    );
+    if (result == null || !mounted) return;
+    targetLoc.transport = result.transport;
+    if (result.transport.durationMinutes != null) {
+      targetLoc.transportMinutes = result.transport.durationMinutes;
+    }
+    // 顺推当日后续时刻
+    final locs = _day.locations;
+    final locIdx = locs.indexWhere((l) => l.id == targetLoc.id);
+    if (locIdx > 0 && result.transport.durationMinutes != null) {
+      final prevLeave = parseClockMinutes(locs[locIdx - 1].leaveTime);
+      if (prevLeave != null) {
+        var curPrevLeave = prevLeave;
+        for (var m = locIdx; m < locs.length; m++) {
+          final cur = locs[m];
+          if (m > locIdx &&
+              cur.transport?.scope == TransportScope.intercity &&
+              cur.transport?.isFixed == true) {
+            break;
+          }
+          final edgeDur = m == locIdx
+              ? result.transport.durationMinutes!
+              : (cur.transport?.durationMinutes ?? cur.transportMinutes ?? 0);
+          if (cur.transport != null) {
+            cur.transport!.departureTime = ElementTimelineEngine.formatHHmm(curPrevLeave);
+          }
+          final curArr = curPrevLeave + edgeDur;
+          if (cur.transport != null) {
+            cur.transport!.arrivalTime = ElementTimelineEngine.formatHHmm(curArr);
+          }
+          cur.arrivalTime = ElementTimelineEngine.formatHHmm(curArr);
+          final stay = cur.isBoundaryMirror ? 0 : (cur.stayMinutes ?? 0);
+          cur.leaveTime = ElementTimelineEngine.formatHHmm(curArr + stay);
+          curPrevLeave = curArr + stay;
+        }
+      }
+    }
+    await context.read<TripProvider>().updateTrip(widget.trip);
+    if (!mounted) return;
+    setState(() => _scheduleMutated = true);
+    final durText = result.transport.durationMinutes != null
+        ? '（${formatDurationMinutes(result.transport.durationMinutes!)}）'
+        : '';
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('已切换为${result.transport.displayName}$durText')),
+    );
+  }
+
+  Widget _buildInternalConnector(Location prevLoc, ItinerarySlot slot) {
     final edge = slot.location.transport;
     final dur = edge?.durationMinutes ?? slot.location.transportMinutes ?? 3;
     final label = (edge?.type == TransportType.walk || edge == null)
@@ -582,11 +645,30 @@ class _ZonePlayPlanPageState extends State<ZonePlayPlanPage> {
       padding: const EdgeInsets.fromLTRB(22, 4, 0, 4),
       child: Row(
         children: [
-          Container(width: 2, height: 18, color: const Color(0xFFD5D9E6)),
+          Container(width: 2, height: 22, color: const Color(0xFFD5D9E6)),
           const SizedBox(width: 10),
-          Text(
-            label,
-            style: const TextStyle(fontSize: 12.5, color: CraftPalette.inkSub, fontWeight: FontWeight.w500),
+          InkWell(
+            onTap: () => _editInternalEdge(prevLoc, slot.location),
+            borderRadius: BorderRadius.circular(999),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(999),
+                border: Border.all(color: const Color(0xFFD5D9E6)),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    label,
+                    style: const TextStyle(fontSize: 12.5, color: CraftPalette.inkSub, fontWeight: FontWeight.w500),
+                  ),
+                  const SizedBox(width: 2),
+                  const Icon(Icons.chevron_right_rounded, size: 15, color: CraftPalette.inkSub),
+                ],
+              ),
+            ),
           ),
         ],
       ),

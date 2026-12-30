@@ -1829,14 +1829,14 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
     _persistDays(days);
     await context.read<TripProvider>().updateTrip(widget.trip);
     if (!mounted) return;
-    setState(() {
-      _needsRecalc = true;
-      _anchor.markDirty();
-    });
 
     final no = result.transport.flightNumber;
     final catalogHint = result.savedToCatalog ? '（已存入航班库）' : '';
     if (result.isLocked || hubChanged) {
+      setState(() {
+        _needsRecalc = true;
+        _anchor.markDirty();
+      });
       final hubText = (hubChanged && prevLoc != null)
           ? '已切换至 ${prevLoc.name} → ${loc.name}（${no ?? '班次'}）$catalogHint'
           : '已选定 ${no ?? '班次'} ${result.departureTime ?? ''}→${result.arrivalTime ?? ''}$catalogHint';
@@ -1847,10 +1847,16 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
       return;
     }
 
+    setState(() {
+      _needsRecalc = false;
+      _anchor.markDirty();
+    });
+    final durText = result.transport.durationMinutes != null
+        ? '（${formatDurationMinutes(result.transport.durationMinutes!)}）'
+        : '';
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
-        content: Text('已更新到达「${loc.name}」的交通方式并顺推时刻'),
-        action: SnackBarAction(label: '高德重算', onPressed: _recalcSchedule),
+        content: Text('已切换为${result.transport.displayName}$durText，后续时刻已同步更新'),
       ),
     );
   }

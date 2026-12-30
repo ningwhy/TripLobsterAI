@@ -244,6 +244,29 @@ class ApiClient {
     return Map<String, dynamic>.from(data);
   }
 
+  // ---------- 单边同城交通方式实时算路 ----------
+  static Future<Map<String, dynamic>> fetchEdgeRoute({
+    required Map<String, dynamic> from,
+    required Map<String, dynamic> to,
+    required String vehicle,
+    String? departureTime,
+  }) async {
+    final data = await _request(
+      'POST',
+      '/api/planner/edge-route',
+      body: {
+        'from': from,
+        'to': to,
+        'vehicle': vehicle,
+        if (departureTime != null && departureTime.isNotEmpty)
+          'departureTime': departureTime,
+      },
+      timeout: const Duration(seconds: 12),
+      retries: 0,
+    );
+    return Map<String, dynamic>.from(data);
+  }
+
   // ---------- 当地天气联动 + 周边吃喝玩乐经验指南 ----------
   static Future<Map<String, dynamic>> fetchLocalGuide({
     required String city,

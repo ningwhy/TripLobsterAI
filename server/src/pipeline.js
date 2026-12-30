@@ -8,8 +8,90 @@
 //   Stage 5: 对定型点链的每一对相邻点 (P_{i-1}, P_i) 实时调用高德路径 API 填充「线」详情并校准时刻链
 import { classifyPoiArchetype, springStayMinutes } from './springStay.js';
 
-const BAD_RESTAURANT_RE = /临时上下客|上下客点|停车场|出入口|入口|出口|洗手间|厕所|卫生间|服务台|售票|检票|安检|自动售货|储物柜|驿站/;
-const BAD_SHOPPING_RE = /停车场|出入口|洗手间|厕所|卫生间|售票|ATM|便利店|超市/;
+const BAD_RESTAURANT_RE = /临时上下客|上下客点|停车场|出入口|入口|出口|洗手间|厕所|卫生间|服务台|售票|检票|安检|自动售货|储物柜|驿站|暂停营业|停止营业|歇业|停业|已关闭|装修中/;
+const BAD_SHOPPING_RE = /停车场|出入口|洗手间|厕所|卫生间|售票|ATM|便利店|超市|暂停营业|停止营业|歇业|停业|已关闭|装修中/;
+const CLOSED_STATUS_RE = /暂停营业|停止营业|歇业|停业|已关闭|装修中/;
+const HOTEL_NAME_RE = /酒店|宾馆|民宿|客栈|旅馆|招待所|公寓|小筑|旅社|青旅/;
+const SUB_GATE_RE = /(?:南|北|东|西)广场|停车场|[东南西北]门|\d+号门|售票处|游客中心/;
+const NIGHT_LANDMARK_RE = /广州塔|小蛮腰|珠江夜游|珠江新城|海心沙|永庆坊|北京路|上下九|外滩|东方明珠|南京路|豫园|新天地|洪崖洞|解放碑|大唐不夜城|宽窄巷子|锦里|夜市|摩天轮|酒吧街|夫子庙|秦淮河|西湖|湖滨/;
+const EARLY_CLOSE_HINT_RE = /博物馆|纪念馆|故居|祠|寺|动物园|植物园|科技馆|艺术馆|美术馆|展览馆|故宫|颐和园|兵马俑/;
+const RESORT_BRANDS = ['长隆', '迪士尼', '环球影城', '环球度假区', '海洋王国', '海昌海洋公园', '方特', '乐高乐园'];
+
+function extractResortKeyword(text = '') {
+  const s = String(text || '');
+  for (const brand of RESORT_BRANDS) {
+    if (s.includes(brand)) {
+      return brand.replace(/(影城|度假区|乐园|海洋公园)$/, '');
+    }
+  }
+  return null;
+}
+
+function getCloseMinForNode(p, dateISO, deps) {
+  if (!p) return null;
+  if (p._openHours?.close) return deps.toMin(p._openHours.close);
+  if (dateISO && deps.parseOpenTime) {
+    try {
+      const oh = deps.parseOpenTime(p, dateISO);
+      if (oh?.close) return deps.toMin(oh.close);
+    } catch { /* ignore */ }
+  }
+  if (EARLY_CLOSE_HINT_RE.test(String(p.name || ''))) return 17 * 60 + 30;
+  return null;
+}
+
+function isNightLandmark(p) {
+  const name = String(p?.name || '');
+  return NIGHT_LANDMARK_RE.test(name) && !EARLY_CLOSE_HINT_RE.test(name);
+}
+
+function isEarlyClosePoi(p, dateISO, deps) {
+  const cm = getCloseMinForNode(p, dateISO, deps);
+  if (cm != null && cm <= 18 * 60 + 30) return true;
+  return EARLY_CLOSE_HINT_RE.test(String(p?.name || ''));
+}
+
+function sanitizeDayMeals(nodes, startClock = null) {
+  if (!Array.isArray(nodes) || !nodes.length) return nodes;
+  const result = nodes.slice();
+
+  // 1. 首日/当日出发较晚 (>= 13:45) 且同时有午晚餐时，剔除已过点的午餐
+  if (Number.isFinite(startClock) && startClock >= 13 * 60 + 45) {
+    const hasLunch = result.findIndex((n) => isMealNode(n) && n._mealFor === '午餐');
+    const hasDinner = result.findIndex((n) => isMealNode(n) && n._mealFor === '晚餐');
+    if (hasLunch >= 0 && hasDinner >= 0) {
+      result.splice(hasLunch, 1);
+    }
+  }
+
+  // 2. 严禁连续两家餐厅贴脸出现（无任何景点/商圈/枢纽相隔）
+  let i = 0;
+  while (i < result.length - 1) {
+    if (isMealNode(result[i]) && isMealNode(result[i + 1])) {
+      const a = result[i];
+      const b = result[i + 1];
+      // 优先保留用户/LLM明确指定的餐厅，而非算法自动补齐的周边餐厅
+      if (!a._autoFilledMeal && b._autoFilledMeal) {
+        result.splice(i + 1, 1);
+      } else if (a._autoFilledMeal && !b._autoFilledMeal) {
+        result.splice(i, 1);
+      } else {
+        const nextIsHotel = i + 2 < result.length && isHotelNode(result[i + 2]);
+        if (b._mealFor === '晚餐' || nextIsHotel) {
+          result.splice(i, 1);
+        } else if (a._mealFor === '午餐') {
+          result.splice(i + 1, 1);
+        } else {
+          if ((b.rating || 0) > (a.rating || 0)) result.splice(i, 1);
+          else result.splice(i + 1, 1);
+        }
+      }
+      continue;
+    }
+    i++;
+  }
+  return result;
+}
 
 export const PACE_CONFIG = {
   relaxed: { startClock: 9 * 60 + 30, stayFactor: 1.2, bufferMin: 15, dayPlayCap: 2, dayEndLimit: 20 * 60 + 30, label: '轻松' },
@@ -49,12 +131,14 @@ function safeJsonParse(raw) {
   }
 }
 
-function scoreCandidate(poi, kind) {
+function scoreCandidate(poi, kind, queryKw = '') {
   const tc = String(poi.typecode || '');
   const name = String(poi.name || '');
   let s = poi.rating || 0;
+  if (CLOSED_STATUS_RE.test(name)) s -= 100;
   if (kind === 'attraction') {
     if (/^(11|14|08)/.test(tc)) s += 10;
+    if (tc.startsWith('10') || HOTEL_NAME_RE.test(name)) s -= 30;
     if (/乐园|度假区|景区|风景|博物馆|公园|古镇|故宫|寺/.test(name)) s += 6;
     if (/旗舰店|专卖店|商店|售票处|停车场|入口|出口|公交站|地铁站/.test(name)) s -= 12;
   } else if (kind === 'restaurant') {
@@ -62,8 +146,12 @@ function scoreCandidate(poi, kind) {
     if (BAD_RESTAURANT_RE.test(name)) s -= 20;
   } else if (kind === 'shopping') {
     if (tc.startsWith('06')) s += 8;
+    if (tc.startsWith('10') || HOTEL_NAME_RE.test(name)) s -= 30;
     if (/街|广场|坊|商圈|小镇|奥莱|市集|老街/.test(name)) s += 4;
     if (BAD_SHOPPING_RE.test(name)) s -= 15;
+  }
+  if (!/广场|门|停车场/.test(queryKw) && SUB_GATE_RE.test(name)) {
+    s -= 12;
   }
   return s;
 }
@@ -71,6 +159,7 @@ function scoreCandidate(poi, kind) {
 async function resolvePoiByName(city, name, kind, deps) {
   const kw = String(name || '').trim();
   if (!kw) return null;
+  const kwLooksLikeHotel = HOTEL_NAME_RE.test(kw);
   const extraQuery = kind === 'restaurant'
     ? { keywords: kw, types: '050000' }
     : (kind === 'shopping' ? { keywords: kw, types: '060000|110000' } : { keywords: kw });
@@ -82,13 +171,23 @@ async function resolvePoiByName(city, name, kind, deps) {
     normList = retry.map(deps.normalizePoi).filter(Boolean);
   }
   if (!normList.length) return null;
+  normList = normList.filter((p) => !CLOSED_STATUS_RE.test(p.name || ''));
   if (kind === 'restaurant') {
     normList = normList.filter((p) => !BAD_RESTAURANT_RE.test(p.name || ''));
   } else if (kind === 'shopping') {
     normList = normList.filter((p) => !BAD_SHOPPING_RE.test(p.name || ''));
+    if (!kwLooksLikeHotel) {
+      const nonHotel = normList.filter((p) => !String(p.typecode || '').startsWith('10') && !HOTEL_NAME_RE.test(p.name || ''));
+      if (nonHotel.length) normList = nonHotel;
+      else return null;
+    }
+  } else if (kind === 'attraction' && !kwLooksLikeHotel) {
+    const nonHotel = normList.filter((p) => !String(p.typecode || '').startsWith('10') && !HOTEL_NAME_RE.test(p.name || ''));
+    if (nonHotel.length) normList = nonHotel;
+    else return null;
   }
   if (!normList.length) return null;
-  normList.sort((a, b) => scoreCandidate(b, kind) - scoreCandidate(a, kind));
+  normList.sort((a, b) => scoreCandidate(b, kind, kw) - scoreCandidate(a, kind, kw));
   return normList[0];
 }
 
@@ -120,7 +219,7 @@ function cloneNode(poi, extra = {}) {
   return { ...poi, ...extra };
 }
 
-function calcTourWithAnchors(points, headAnchor, tailAnchor, haversineKm) {
+function calcTourWithAnchors(points, headAnchor, tailAnchor, haversineKm, { dateISO = null, deps = null } = {}) {
   if (points.length <= 1) return points.slice();
   const remaining = points.slice();
   const order = [];
@@ -166,6 +265,20 @@ function calcTourWithAnchors(points, headAnchor, tailAnchor, haversineKm) {
           improved = true;
         }
       }
+    }
+  }
+  // 日内昼夜节律修正：早关门景点（博物馆/祠堂/动物园）优先排白天，夜景地标（广州塔/外滩/珠江夜游/洪崖洞）放到下午/傍晚槽位
+  if (deps && order.length >= 2 && order.length <= 5) {
+    const early = [];
+    const mid = [];
+    const night = [];
+    for (const p of order) {
+      if (isEarlyClosePoi(p, dateISO, deps)) early.push(p);
+      else if (isNightLandmark(p)) night.push(p);
+      else mid.push(p);
+    }
+    if ((early.length && (mid.length || night.length)) || (night.length && (early.length || mid.length))) {
+      return [...early, ...mid, ...night];
     }
   }
   return order;
@@ -219,12 +332,16 @@ export async function stage1RecallFourCategories(ctx, deps) {
   if (deps.isLlmEnabled()) {
     const interestLabels = queryInterests.map((k) => deps.INTERESTS[k]?.label).filter(Boolean);
     const partyDesc = party.children > 0 ? `${party.adults}大${party.children}小` : `${party.adults}成人`;
+    const isCrossCity = Boolean(ctx.fromCity && !isSameCity(ctx.fromCity, city));
     const sysPrompt = [
       '你是资深的自由行目的地策划师。请只输出【四类停留点】：玩(attraction)、吃(restaurant)、住(hotel)、购(shopping)。',
       '【严禁输出】机场、火车站、高铁站、汽车站、港口、租车点、航班号、车次、驾车或地铁耗时（交通由下游规划算法与高德地图实时计算）。',
       '严格输出 JSON 格式：',
       '{"days":[{"day":1,"theme":"当日主题","attractions":[{"name":"真实高德可搜景区名","isFullDay":false,"note":"简短亮点"}],"shopping":[{"name":"顺路特色商业街或购物点"}],"restaurants":[{"meal":"lunch","name":"真实特色餐厅名"},{"meal":"dinner","name":"真实特色餐厅名"}],"hotelArea":{"keyword":"推荐住宿片区或酒店名","reason":"选址理由"}}]}',
-      `约束：days 数量必须等于 ${days}；每家餐厅/景点必须是「${city}」真实存在的具体地名，避免“附近餐厅”等泛词；最后一天不需要 hotelArea；如涉及迪士尼/环球影城等大型乐园，isFullDay 标为 true 且当日最多安排 1 个顺路小镇/商圈。`,
+      `约束：days 数量必须等于 ${days}；每家餐厅/景点必须是「${city}」真实存在的具体地名，避免“附近餐厅”等泛词，不要推荐已暂停营业的餐厅；最后一天不需要 hotelArea；如涉及迪士尼/环球影城/长隆等大型乐园，isFullDay 标为 true 且当日最多安排 1 个顺路小镇/商圈。`,
+      isCrossCity
+        ? '跨城节奏铁律：Day 1 是抵达半日（扣除航班/高铁与进城交通后只剩下午与傍晚），严禁把全天型主题乐园（长隆/迪士尼/环球影城/海洋王国）或 17:30 前停止入园的博物馆/祠堂放在 Day 1（除非用户明确要求首日直奔且距机场极近）；Day 1 应优先安排市中心地标与夜景（如广州塔、珠江夜游、外滩、永庆坊）并就近住市中心；全天型乐园应优先安排在 Day 2（完整一天），且当晚 hotelArea 直接写该度假区酒店（如「长隆酒店」或「上海迪士尼乐园酒店」）；最后一天返程日仅安排 1–2 个顺路轻松点位，严禁放全天型乐园。'
+        : '昼夜节奏铁律：博物馆/纪念馆/动物园等早关门景点排在上午，夜景地标/夜市/塔类观景安排在傍晚与晚间。',
     ].join('\n');
     const userPayload = {
       city,
@@ -430,25 +547,95 @@ export async function stage2OrderStayPoints(stage1, ctx, deps) {
     overnightAnchors.some((kw) => String(p?.name || '').includes(kw));
   const isFullAnchor = (p) => Boolean(p?._isFullDay) || deps.isFullDayAnchor(p);
 
-  // 全天主题乐园/过夜锚点日调度：绝不落在返程日；若距到达枢纽 ≤25km 可放首日，否则优先放中间完整日
+  // 全天主题乐园/过夜锚点日调度：
+  // 绝不落在返程日；跨城首日只有在「距到达枢纽 ≤25km 且 出站时刻 ≤11:30」（或用户明确要求首日去）时才留在 Day 1，否则整日挪到 Day 2（完整游玩日）！
+  const explicitDay1Park = /第一天|第1天|首日|D1|Day\s*1/i.test(ctx.description || '');
   if (days >= 2) {
     const fullIdx = daySlots.findIndex((d) => [...d.attractions, ...d.shopping].some((p) => isFullAnchor(p) || isOvernightPoi(p)));
     if (fullIdx >= 0) {
       const anchorPoi = [...daySlots[fullIdx].attractions, ...daySlots[fullIdx].shopping]
         .find((p) => isFullAnchor(p) || isOvernightPoi(p));
-      const targetIdx = hubAnchors?.arrPoi && anchorPoi && deps.haversineKm(hubAnchors.arrPoi, anchorPoi) <= 25
-        ? 0
-        : (days >= 3 ? 1 : 0);
-      if (fullIdx === days - 1 || (fullIdx !== targetIdx && hubAnchors?.arrPoi && anchorPoi && deps.haversineKm(hubAnchors.arrPoi, anchorPoi) <= 25)) {
+      const distKm = hubAnchors?.arrPoi && anchorPoi ? deps.haversineKm(hubAnchors.arrPoi, anchorPoi) : Infinity;
+      const outHubMin = hubAnchors ? (hubAnchors.arrMin ?? 720) + 45 : 9 * 60;
+      const canStayDay1 = !hubAnchors || explicitDay1Park || (distKm <= 25 && outHubMin <= 11 * 60 + 30);
+      const targetIdx = canStayDay1 ? 0 : (days >= 3 ? 1 : 0);
+      if (fullIdx === days - 1 || (fullIdx === 0 && !canStayDay1) || (fullIdx !== targetIdx && canStayDay1 && hubAnchors?.arrPoi && anchorPoi && distKm <= 25)) {
         const tmp = daySlots[targetIdx];
         daySlots[targetIdx] = daySlots[fullIdx];
         daySlots[fullIdx] = tmp;
+        if (fullIdx === 0 && !canStayDay1 && targetIdx === 1) {
+          warnings.push(`第1天抵达较晚或距「${anchorPoi.name}」较远，已自动调整至第2天完整游玩，首日优先安排市区/晚间地标`);
+        }
+      }
+    }
+  }
+
+  // 首日抵达时刻与闭园时间守卫：晚班落地移出白天景点；下午落地则用后续天数的晚间开放地标替换赶不上闭园的早关门景点
+  const suggestions = [];
+  if (hubAnchors && days >= 2) {
+    const day0 = daySlots[0];
+    const day0Date = deps.addDays(ctx.startDate, 0);
+    const outHubMin = (hubAnchors.arrMin ?? 660) + 45;
+    if (hubAnchors.arrMin >= 18 * 60 + 30) {
+      // 极晚航班抵达（>= 18:30）：首日只留晚餐和入住，其余景点移入后续非全天乐园日或备选
+      const relocated = [];
+      const keep = [];
+      for (const p of [...day0.attractions, ...day0.shopping]) {
+        if (isNightLandmark(p) && hubAnchors.arrMin < 20 * 60) {
+          keep.push(p);
+        } else {
+          relocated.push(p);
+        }
+      }
+      if (relocated.length) {
+        day0.attractions = keep.filter((p) => p._kind !== 'shopping');
+        day0.shopping = keep.filter((p) => p._kind === 'shopping');
+        const targetMid = daySlots.slice(1, Math.max(2, days - 1))
+          .find((d) => ![...d.attractions, ...d.shopping].some(isFullAnchor));
+        for (const p of relocated) {
+          if (targetMid && targetMid.attractions.length < 4) targetMid.attractions.push(p);
+          else suggestions.push({ name: p.name, city: p.city || city, address: p.address || '', lat: p.lat, lng: p.lng, rating: p.rating || null, reason: '首日抵达较晚，顺延备选' });
+        }
+        warnings.push(`航班预计 ${deps.fmt(hubAnchors.arrMin)} 抵达，首日已精简白天景点，优先安排用餐与就近入住`);
+      }
+    } else {
+      const estFirstPlayMin = outHubMin + 50;
+      const isLateUnvisitable = (p) => {
+        const cm = getCloseMinForNode(p, day0Date, deps);
+        const estStay = Math.min(deps.baseStay({ typecode: p.typecode || '', name: p.name }), 90);
+        return cm != null && estFirstPlayMin + Math.min(estStay, 60) > cm - 15;
+      };
+      for (let ai = 0; ai < day0.attractions.length; ai++) {
+        const p = day0.attractions[ai];
+        if (!isLateUnvisitable(p)) continue;
+        // 去后续非全天乐园日找一个晚间仍开放（优先夜景地标）的点互换
+        let swapped = false;
+        for (let di = 1; di < Math.max(2, days); di++) {
+          const other = daySlots[di];
+          if ([...other.attractions, ...other.shopping].some(isFullAnchor)) continue;
+          const otherDate = deps.addDays(ctx.startDate, di);
+          let pickIdx = other.attractions.findIndex((cand) => isNightLandmark(cand));
+          if (pickIdx < 0) {
+            pickIdx = other.attractions.findIndex((cand) => {
+              const cm = getCloseMinForNode(cand, otherDate, deps);
+              return cm == null || cm >= 20 * 60 + 30;
+            });
+          }
+          if (pickIdx >= 0) {
+            const incoming = other.attractions[pickIdx];
+            other.attractions[pickIdx] = p;
+            day0.attractions[ai] = incoming;
+            warnings.push(`第1天抵达较晚，已将早闭馆的「${p.name}」与第${di + 1}天晚间开放的「${incoming.name}」互换`);
+            swapped = true;
+            break;
+          }
+        }
+        if (!swapped) continue;
       }
     }
   }
 
   const orderedDays = [];
-  const suggestions = [];
   let prevHotel = null;
   let prevHotelCands = null;
   let prevHotelWasOvernightAnchor = false;
@@ -485,7 +672,7 @@ export async function stage2OrderStayPoints(stage1, ctx, deps) {
     // 首尾引力锚：Day 0 头锚=到达枢纽，其余=昨晚酒店；末日尾锚=返程枢纽
     const headAnchor = i === 0 && hubAnchors?.arrPoi ? hubAnchors.arrPoi : prevHotel;
     const tailAnchor = isLastDay && hubAnchors?.arrPoi && roundTrip ? hubAnchors.arrPoi : null;
-    const orderedPlay = calcTourWithAnchors(playShop, headAnchor, tailAnchor, deps.haversineKm);
+    const orderedPlay = calcTourWithAnchors(playShop, headAnchor, tailAnchor, deps.haversineKm, { dateISO, deps });
 
     // 若当天缺午/晚餐真实餐厅 POI，按当日核心坐标用高德补齐真实餐厅（严防同品牌重复）
     const centerRef = orderedPlay[0] || headAnchor || null;
@@ -499,12 +686,12 @@ export async function stage2OrderStayPoints(stage1, ctx, deps) {
     };
     if (isSameMeal(lunch, dinner)) dinner = null;
     const usedMealBrands = new Set([lunch ? brandKey(lunch.name) : '', dinner ? brandKey(dinner.name) : ''].filter(Boolean));
-    const allowLunch = !(i === 0 && hubAnchors && hubAnchors.arrMin + 45 > 14 * 60 + 30);
+    const allowLunch = !(i === 0 && hubAnchors && hubAnchors.arrMin + 45 > 13 * 60 + 30);
     const allowDinner = !(isLastDay && hubAnchors && roundTrip);
     if (allowLunch && !lunch && centerRef) {
       const found = await deps.findNearbyRestaurant(centerRef.lng, centerRef.lat, 12 * 60 + 30, dateISO);
       if (found && !usedMealBrands.has(brandKey(found.name))) {
-        lunch = cloneNode(found, { _kind: 'restaurant', _mealFor: '午餐', typecode: '050100' });
+        lunch = cloneNode(found, { _kind: 'restaurant', _mealFor: '午餐', typecode: '050100', _autoFilledMeal: true });
         usedMealBrands.add(brandKey(found.name));
       }
     }
@@ -512,18 +699,18 @@ export async function stage2OrderStayPoints(stage1, ctx, deps) {
       const tailRef = orderedPlay[orderedPlay.length - 1];
       const found = await deps.findNearbyRestaurant(tailRef.lng, tailRef.lat, 18 * 60 + 30, dateISO);
       if (found && !isSameMeal(lunch, found) && !usedMealBrands.has(brandKey(found.name))) {
-        dinner = cloneNode(found, { _kind: 'restaurant', _mealFor: '晚餐', typecode: '050100' });
+        dinner = cloneNode(found, { _kind: 'restaurant', _mealFor: '晚餐', typecode: '050100', _autoFilledMeal: true });
         usedMealBrands.add(brandKey(found.name));
       }
     }
 
-    // 将吃（午/晚餐）自然嵌入玩/购序列
-    const nodes = [];
+    // 将吃（午/晚餐）自然嵌入玩/购序列，并立即清理过点午餐与相邻双餐
+    let nodes = [];
     if (orderedPlay.length === 0) {
       if (lunch) nodes.push(lunch);
       if (dinner) nodes.push(dinner);
     } else if (fullAnchor) {
-      // 全天乐园：主玩 → 晚餐（若允许）→ 小镇/配套
+      // 全天乐园：主玩 → 小镇/配套 → 晚餐（若允许）
       nodes.push(orderedPlay[0]);
       if (orderedPlay.length > 1) nodes.push(...orderedPlay.slice(1));
       if (dinner) nodes.push(dinner);
@@ -534,26 +721,35 @@ export async function stage2OrderStayPoints(stage1, ctx, deps) {
       nodes.push(...orderedPlay.slice(midIdx));
       if (dinner) nodes.push(dinner);
     }
+    const estDayStart = i === 0 && hubAnchors ? (hubAnchors.arrMin + 45) : (PACE_CONFIG[ctx.pace]?.startClock ?? 9 * 60);
+    nodes = sanitizeDayMeals(nodes, estDayStart);
 
     // 记录昨晚酒店（用于次晨日初出发铰链节点，确保每天首尾闭合无悬空线）
     const dayStartHotel = prevHotel;
     let tonightHotel = null;
 
-    // 为非末日匹配酒店（住）：过夜锚点 > LLM 推荐片区 > 同城连住 > 当晚+次晨加权重心
+    // 为非末日匹配酒店（住）：过夜锚点/度假区 > LLM 推荐片区 > 市区连住（22km 内）> 当晚为主(0.75)+次日非度假区(0.25)
     if (!isLastDay) {
-      const nextDayPlay = [...(daySlots[i + 1]?.attractions || []), ...(daySlots[i + 1]?.shopping || [])]
-        .filter((p) => Number.isFinite(p.lat) && Number.isFinite(p.lng))
-        .slice(0, 2);
+      const nextSlot = daySlots[i + 1];
+      const nextDayRawPlay = [...(nextSlot?.attractions || []), ...(nextSlot?.shopping || [])]
+        .filter((p) => Number.isFinite(p.lat) && Number.isFinite(p.lng));
+      const nextDayIsResort = nextDayRawPlay.some((p) => isFullAnchor(p) || isOvernightPoi(p) || Boolean(extractResortKeyword(p.name)));
+      const nextDayPlay = nextDayIsResort ? [] : nextDayRawPlay.slice(0, 1);
+
       const overnightPoi = orderedPlay.find((p) => isOvernightPoi(p)) || fullAnchor || null;
+      const resortKeyword = extractResortKeyword(
+        [overnightPoi?.name || '', slot.hotelArea?.keyword || ''].join(' ')
+      );
+      const isResortNight = Boolean(overnightPoi || resortKeyword);
       const travelOrigin = nodes.length ? nodes[nodes.length - 1] : prevHotel;
 
       const canReusePrev =
-        !overnightPoi &&
+        !isResortNight &&
         !prevHotelWasOvernightAnchor &&
         prevHotel &&
         travelOrigin &&
-        deps.haversineKm(prevHotel, travelOrigin) <= 12 &&
-        (!nextDayPlay.length || deps.haversineKm(prevHotel, nextDayPlay[0]) <= 12);
+        deps.haversineKm(prevHotel, travelOrigin) <= 22 &&
+        (!nextDayPlay.length || deps.haversineKm(prevHotel, nextDayPlay[0]) <= 22);
 
       if (canReusePrev) {
         const hotelNode = cloneNode(prevHotel, {
@@ -575,11 +771,11 @@ export async function stage2OrderStayPoints(stage1, ctx, deps) {
             const areaPoi = await resolvePoiByName(city, slot.hotelArea.keyword, 'attraction', deps);
             if (areaPoi) anchors.push({ poi: areaPoi, w: 0.7 });
           }
-          if (travelOrigin) anchors.push({ poi: travelOrigin, w: nextDayPlay.length ? 0.35 : 0.9 });
-          for (const np of nextDayPlay) anchors.push({ poi: np, w: 0.55 });
+          if (travelOrigin) anchors.push({ poi: travelOrigin, w: nextDayPlay.length ? 0.75 : 1.0 });
+          for (const np of nextDayPlay) anchors.push({ poi: np, w: 0.25 });
         }
         if (anchors.length) {
-          const cands = await deps.findHotels(anchors, budget, party);
+          const cands = await deps.findHotels(anchors, budget, party, { resortKeyword, city });
           if (cands.length) {
             const best = cands[0];
             const hotelCandidates = cands.map((cd) => ({
@@ -601,7 +797,7 @@ export async function stage2OrderStayPoints(stage1, ctx, deps) {
             nodes.push(hotelNode);
             prevHotel = best.poi;
             prevHotelCands = hotelCandidates;
-            prevHotelWasOvernightAnchor = Boolean(overnightPoi);
+            prevHotelWasOvernightAnchor = isResortNight;
             tonightHotel = best.poi;
             const partyNote = party.children > 0 ? `${party.adults}大${party.children}小` : `${party.adults}人`;
             const roomNote = party.roomType ? `·${ROOM_TYPE_LABEL[party.roomType]}` : '';
@@ -712,13 +908,40 @@ export async function stage3InjectTransportHubs(stage2, ctx, deps) {
 
     daysWithHubs[0].nodes = [...headNodes, ...daysWithHubs[0].nodes];
 
-    // 3c. 往返返程枢纽对称注入最后一天尾部
+    // 3c. 往返返程枢纽对称注入最后一天尾部（若时刻库命中真实返程班次，直接锁定航班号、起降机场与时刻）
     if (roundTrip && daysWithHubs.length > 0) {
       const lastDay = daysWithHubs[daysWithHubs.length - 1];
-      const flightDur = hubAnchors.dur || Math.max(45, Math.round((hubAnchors.distKm / conf.speedKmh) * 60 + (intercityVehicle === 'flight' ? 50 : 20)));
+      const retSched = hubAnchors.returnSchedule || null;
+      const retDepPoi = retSched?.depHubInfo && Number.isFinite(retSched.depHubInfo.latitude) && Number.isFinite(retSched.depHubInfo.longitude)
+        ? {
+            ...hubAnchors.arrPoi,
+            name: retSched.depHubInfo.name,
+            address: retSched.depHubInfo.address || hubAnchors.arrPoi.address,
+            city: retSched.depHubInfo.city || hubAnchors.arrPoi.city,
+            lat: retSched.depHubInfo.latitude,
+            lng: retSched.depHubInfo.longitude,
+          }
+        : hubAnchors.arrPoi;
+      const retArrPoi = retSched?.arrHubInfo && Number.isFinite(retSched.arrHubInfo.latitude) && Number.isFinite(retSched.arrHubInfo.longitude)
+        ? {
+            ...hubAnchors.depPoi,
+            name: retSched.arrHubInfo.name,
+            address: retSched.arrHubInfo.address || hubAnchors.depPoi.address,
+            city: retSched.arrHubInfo.city || hubAnchors.depPoi.city,
+            lat: retSched.arrHubInfo.latitude,
+            lng: retSched.arrHubInfo.longitude,
+          }
+        : hubAnchors.depPoi;
+      const flightDur = retSched?.durationMinutes
+        || hubAnchors.dur
+        || Math.max(45, Math.round((hubAnchors.distKm / conf.speedKmh) * 60 + (intercityVehicle === 'flight' ? 50 : 20)));
+      const retDepMin = retSched?.depTime ? deps.toMin(retSched.depTime) : null;
+      const retArrMin = retSched?.arrTime ? deps.toMin(retSched.arrTime) : null;
+      const retDistKm = Number.isFinite(retSched?.distanceKm) && retSched.distanceKm > 0 ? retSched.distanceKm : hubAnchors.distKm;
+
       lastDay.nodes.push(
         {
-          ...hubAnchors.arrPoi,
+          ...retDepPoi,
           _kind: 'transport',
           _isHub: true,
           _hubRole: 'return_dep',
@@ -726,18 +949,25 @@ export async function stage3InjectTransportHubs(stage2, ctx, deps) {
           _stayOverride: conf.prep,
         },
         {
-          ...hubAnchors.depPoi,
+          ...retArrPoi,
           _kind: 'transport',
           _isHub: true,
           _hubRole: 'return_arr',
           _intercityEdge: {
             type: intercityVehicle,
             scope: 'intercity',
-            flightNumber: null,
+            flightNumber: retSched?.scheduleNo || null,
+            departureTime: retSched?.depTime || null,
+            arrivalTime: retSched?.arrTime || null,
             durationMinutes: flightDur,
+            distance: Math.round(retDistKm * 1000),
             price: null,
-            routeSummary: `${cleanCity(city)} → ${cleanCity(fromCity)} · 约${Math.round(hubAnchors.distKm)}km`,
+            isFixed: Boolean(retSched),
+            estimated: !retSched,
+            routeSummary: `${cleanCity(city)} → ${cleanCity(fromCity)} · 约${Math.round(retDistKm)}km`,
           },
+          ...(retDepMin != null ? { _fixedDepMin: retDepMin } : {}),
+          ...(retArrMin != null ? { _fixedArrivalMin: retArrMin } : {}),
           isAutoAdded: true,
           _stayOverride: 30,
         }
@@ -905,11 +1135,28 @@ export function stage4ElasticPaceChain(stage3, ctx, deps) {
       const overTime = estimateTotal(nodes) > endLimit && playIndices.length > 1;
       if (!overCap && !overTime) break;
 
-      // 反向寻找优先级最低的可裁点（保护：枢纽 / 酒店 / 必去点 / 全天主锚 / 餐厅）
-      const removable = playIndices
-        .reverse()
-        .find((idx) => !nodes[idx]._must && !deps.isFullDayAnchor(nodes[idx]) && !nodes[idx]._isFullDay);
-      if (removable == null) break;
+      // 按优先级挑选最该被移入备选的点位（绝不因夜景地标排在晚间末位就误删「广州塔/外滩」等核心地标）：
+      // 优先级：先裁 shopping → 再裁非夜景低分景点 → 最后才裁夜景地标
+      const trimCandidates = playIndices
+        .filter((idx) => !nodes[idx]._must && !deps.isFullDayAnchor(nodes[idx]) && !nodes[idx]._isFullDay);
+      if (!trimCandidates.length) break;
+      trimCandidates.sort((ia, ib) => {
+        const na = nodes[ia];
+        const nb = nodes[ib];
+        const rank = (n) => {
+          if (n._kind === 'shopping') return 0;
+          if (!isNightLandmark(n)) return 1;
+          return 2;
+        };
+        const ra = rank(na);
+        const rb = rank(nb);
+        if (ra !== rb) return ra - rb;
+        // 同级优先保留评分更高的，同分则从后往前裁
+        const diffR = (na.rating || 0) - (nb.rating || 0);
+        if (Math.abs(diffR) > 0.05) return diffR;
+        return ib - ia;
+      });
+      const removable = trimCandidates[0];
       const [removed] = nodes.splice(removable, 1);
       suggestions.push({
         name: removed.name,
@@ -923,7 +1170,8 @@ export function stage4ElasticPaceChain(stage3, ctx, deps) {
       warnings.push(`第${d.dayIndex + 1}天按「${paceCfg.label}」节奏收紧，暂将「${removed.name}」移入备选（可一键加回）`);
     }
 
-    return { ...d, nodes, startClock, hasReturnHub };
+    const cleanedNodes = sanitizeDayMeals(nodes, startClock);
+    return { ...d, nodes: cleanedNodes, startClock, hasReturnHub };
   });
 
   return { elasticDays, suggestions, hubAnchors };
@@ -1013,7 +1261,8 @@ async function hydrateSingleDay(day, { prevDayHotel, city, fromCity, driveMode, 
       clock = depMin + edgeDur;
     } else if (prevGeo && Number.isFinite(prevGeo.lng) && Number.isFinite(prevGeo.lat) && Number.isFinite(node.lng) && Number.isFinite(node.lat)) {
       const segMode = (isOutboundDep || isReturnDep || node._boundaryRole === 'tripEnd') ? (driveMode ? 'drive' : 'transit') : mode;
-      travel = await deps.segmentMinutes(prevGeo, node, node.city || city, segMode);
+      const departRef = locations.length > 0 ? clock : (day.dayIndex > 0 && prevDayHotel ? paceCfg.startClock : clock);
+      travel = await deps.segmentMinutes(prevGeo, node, node.city || city, segMode, { departClock: departRef });
       if (travel && isOutboundDep && locations.length === 0) {
         // 兼容无家起点节点时的倒推
         const targetArr = nodes[i + 1]?._fixedDepMin != null ? nodes[i + 1]._fixedDepMin - stay : clock;
@@ -1038,8 +1287,8 @@ async function hydrateSingleDay(day, { prevDayHotel, city, fromCity, driveMode, 
       ? deps.emptyOpenHours('not_parsed')
       : deps.parseOpenTime(node, day.dateISO));
     let actualStay = stay;
-    // 出发枢纽充当固定班次前的弹性蓄水池：确保 departureHub.leaveTime === outboundArr.transport.departureTime
-    if (isOutboundDep && nodes[i + 1]?._fixedDepMin != null) {
+    // 出发枢纽充当固定班次前的弹性蓄水池：确保 departureHub.leaveTime === outboundArr/returnArr.transport.departureTime
+    if ((isOutboundDep || isReturnDep) && nodes[i + 1]?._fixedDepMin != null) {
       const fixedDep = nodes[i + 1]._fixedDepMin;
       if (fixedDep >= arrival) {
         actualStay = fixedDep - arrival;
@@ -1142,12 +1391,21 @@ export async function stage5HydrateEdgesWithAmap(stage4, ctx, deps) {
       : (hasFullDayPark ? 23 * 60 : 22 * 60 + 30);
     const effectiveEnd = Math.max(rawEndClock, lastActiveEnd ?? 0);
     if (effectiveEnd > overflowLimit) {
-      const remIdx = [...day.nodes]
+      const candidates = day.nodes
         .map((n, idx) => ({ n, idx }))
-        .reverse()
-        .find(({ n }) => isPlayOrShopNode(n) && !n._must && !deps.isFullDayAnchor(n) && !n._isFullDay)?.idx;
+        .filter(({ n }) => isPlayOrShopNode(n) && !n._must && !deps.isFullDayAnchor(n) && !n._isFullDay);
+      candidates.sort((a, b) => {
+        const rank = (n) => (n._kind === 'shopping' ? 0 : (!isNightLandmark(n) ? 1 : 2));
+        const dRank = rank(a.n) - rank(b.n);
+        if (dRank !== 0) return dRank;
+        const dRate = (a.n.rating || 0) - (b.n.rating || 0);
+        if (Math.abs(dRate) > 0.05) return dRate;
+        return b.idx - a.idx;
+      });
+      const remIdx = candidates[0]?.idx;
       if (remIdx != null && day.nodes.filter(isPlayOrShopNode).length > 1) {
         const [removed] = day.nodes.splice(remIdx, 1);
+        day.nodes = sanitizeDayMeals(day.nodes, day.startClock);
         suggestions.push({
           name: removed.name,
           city: removed.city || city,

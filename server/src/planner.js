@@ -6,6 +6,21 @@ import { isLlmEnabled, llmChat } from './llm.js';
 import { getDefaultHolidayResolver } from './holiday.js';
 import { runFiveStagePipeline } from './pipeline.js';
 import { classifyPoiArchetype, springStayMinutes } from './springStay.js';
+import { querySchedules } from './schedules.js';
+
+const CLOSED_STATUS_RE = /暂停营业|停止营业|歇业|停业|已关闭|装修中/;
+const LOW_END_HOTEL_RE = /小筑|招待所|旅社|青年旅舍|青旅|日租|钟点房|网吧|电竞|集市店/;
+const RESORT_BRANDS = ['长隆', '迪士尼', '环球影城', '环球度假区', '海洋王国', '海昌海洋公园', '方特', '乐高乐园'];
+
+function extractResortKeyword(text = '') {
+  const s = String(text || '');
+  for (const brand of RESORT_BRANDS) {
+    if (s.includes(brand)) {
+      return brand.replace(/(影城|度假区|乐园|海洋公园)$/, '');
+    }
+  }
+  return null;
+}
 
 const INTERESTS = {
   nature: { label: '自然风光', queries: [{ types: '110200' }, { keywords: '自然风光', types: '110000' }] },
@@ -1032,7 +1047,7 @@ async function findNearbyRestaurant(lng, lat, atMin = null, dateISO = null) {
       extensions: 'all',
       sortrule: 'distance',
     });
-    const BAD_RESTAURANT_RE = /临时上下客|上下客点|停车场|出入口|入口|出口|洗手间|厕所|卫生间|服务台|售票|检票|安检|自动售货|储物柜|驿站/;
+    const BAD_RESTAURANT_RE = /临时上下客|上下客点|停车场|出入口|入口|出口|洗手间|厕所|卫生间|服务台|售票|检票|安检|自动售货|储物柜|驿站|暂停营业|停止营业|歇业|停业|已关闭|装修中/;
     const pois = (data?.pois || [])
       .map(normalizePoi)
       .filter((p) => p && !BAD_RESTAURANT_RE.test(p.name || ''));
@@ -1233,40 +1248,121 @@ function buildTransitSummary(t0, routeObj) {
   };
 }
 
-async function segmentMinutes(from, to, city, mode = 'transit') {
+async function segmentMinutes(from, to, city, mode = 'transit', { departClock = null } = {}) {
   const distKm = haversineKm(from, to);
   const walk = distKm * 1000 / 1.25 / 60; // 5km/h
-  try {
-    // 自驾类（纯自驾/落地租车）：统一驾车路线
-    if (mode === 'drive') {
-      const data = await amapCall('/v3/direction/driving', {
-        origin: `${from.lng},${from.lat}`,
-        destination: `${to.lng},${to.lat}`,
-        strategy: '0',
-        extensions: 'base',
-      });
-      const p = data?.route?.paths?.[0];
-      const t = parseInt(p?.duration, 10);
-      const d = parseFloat(p?.distance);
-      if (Number.isFinite(t)) {
-        const tolls = Number.isFinite(parseFloat(p?.tolls)) && parseFloat(p.tolls) > 0 ? Math.round(parseFloat(p.tolls)) : null;
-        const taxiCost = Number.isFinite(parseFloat(data?.route?.taxi_cost)) && parseFloat(data.route.taxi_cost) > 0
-          ? Math.round(parseFloat(data.route.taxi_cost))
-          : null;
-        return {
-          minutes: Math.max(3, Math.round(t / 60)),
-          mode: 'drive',
-          subMode: 'selfDrive',
-          km: Number.isFinite(d) ? d / 1000 : distKm,
-          routeSummary: buildDrivingSummary(p, data?.route, { isTaxi: false }),
-          walkingMeters: null,
-          transitCost: null,
-          taxiCost,
-          tolls,
-        };
-      }
+  const explicitMode = ['walk', 'taxi', 'selfDrive', 'subway', 'bus'].includes(mode) ? mode : null;
+  const clockOfDay = Number.isFinite(departClock) ? (((departClock % 1440) + 1440) % 1440) : null;
+  const isNightTransitClosed =
+    clockOfDay !== null && (clockOfDay < 375 || clockOfDay >= 1365); // 06:15 前或 22:45 后地铁停运
+
+  // 常规自动 transit 模式遇夜间地铁停运时段，自动切为打车（避免凌晨 00:30 / 04:39 坐地铁）
+  const effectiveMode = (!explicitMode && mode === 'transit' && isNightTransitClosed)
+    ? 'taxi'
+    : mode;
+
+  const queryDriving = async (isTaxi) => {
+    const data = await amapCall('/v3/direction/driving', {
+      origin: `${from.lng},${from.lat}`,
+      destination: `${to.lng},${to.lat}`,
+      strategy: '0',
+      extensions: 'base',
+    });
+    const p = data?.route?.paths?.[0];
+    const t = parseInt(p?.duration, 10);
+    const d = parseFloat(p?.distance);
+    if (Number.isFinite(t)) {
+      const tolls = Number.isFinite(parseFloat(p?.tolls)) && parseFloat(p.tolls) > 0 ? Math.round(parseFloat(p.tolls)) : null;
+      const taxiCost = Number.isFinite(parseFloat(data?.route?.taxi_cost)) && parseFloat(data.route.taxi_cost) > 0
+        ? Math.round(parseFloat(data.route.taxi_cost))
+        : null;
+      const kmVal = Number.isFinite(d) ? d / 1000 : distKm;
+      const fallbackTaxiCost = isTaxi && kmVal > 0 ? Math.max(12, Math.round(12 + Math.max(0, kmVal - 3) * 2.6)) : taxiCost;
+      const rawSummary = buildDrivingSummary(p, data?.route, { isTaxi });
       return {
-        minutes: Math.max(5, Math.round(distKm / 40 * 60 + 5)),
+        minutes: Math.max(3, Math.round(t / 60)),
+        mode: 'drive',
+        subMode: isTaxi ? 'taxi' : 'selfDrive',
+        isTaxi: Boolean(isTaxi),
+        km: kmVal,
+        routeSummary: rawSummary || (isTaxi ? `打车约${kmVal.toFixed(1)}公里` : `驾车约${kmVal.toFixed(1)}公里`),
+        walkingMeters: null,
+        transitCost: null,
+        taxiCost: isTaxi ? (taxiCost ?? fallbackTaxiCost) : taxiCost,
+        tolls: isTaxi ? null : tolls,
+      };
+    }
+    return null;
+  };
+
+  const queryWalking = async () => {
+    const data = await amapCall('/v3/direction/walking', {
+      origin: `${from.lng},${from.lat}`,
+      destination: `${to.lng},${to.lat}`,
+      extensions: 'base',
+    });
+    const d = parseInt(data?.route?.paths?.[0]?.distance, 10);
+    const t = parseInt(data?.route?.paths?.[0]?.duration, 10);
+    if (Number.isFinite(t)) {
+      const meters = Number.isFinite(d) ? Math.round(d) : Math.round(distKm * 1000);
+      return {
+        minutes: Math.max(3, Math.round(t / 60)),
+        mode: 'walk',
+        subMode: 'walk',
+        km: meters / 1000,
+        routeSummary: meters > 0 ? `步行 ${meters}米` : null,
+        walkingMeters: meters > 0 ? meters : null,
+        transitCost: null,
+        taxiCost: null,
+        tolls: null,
+      };
+    }
+    return null;
+  };
+
+  try {
+    // 显式步行
+    if (effectiveMode === 'walk') {
+      const w = await queryWalking();
+      if (w) return w;
+      const meters = Math.round(distKm * 1000);
+      return {
+        minutes: Math.max(3, Math.round(walk)),
+        mode: 'walk',
+        subMode: 'walk',
+        km: distKm,
+        routeSummary: meters > 0 ? `步行约 ${meters}米` : '步行',
+        walkingMeters: meters > 0 ? meters : null,
+        transitCost: null,
+        taxiCost: null,
+        tolls: null,
+      };
+    }
+
+    // 打车（显式 taxi 或夜间地铁停运兜底）
+    if (effectiveMode === 'taxi') {
+      const tx = await queryDriving(true);
+      if (tx) return tx;
+      return {
+        minutes: Math.max(5, Math.round((distKm / 32) * 60 + 5)),
+        mode: 'drive',
+        subMode: 'taxi',
+        isTaxi: true,
+        km: distKm,
+        routeSummary: `打车约${distKm.toFixed(1)}公里`,
+        walkingMeters: null,
+        transitCost: null,
+        taxiCost: Math.max(12, Math.round(12 + Math.max(0, distKm - 3) * 2.6)),
+        tolls: null,
+      };
+    }
+
+    // 自驾类（纯自驾/落地租车）：统一驾车路线
+    if (effectiveMode === 'drive' || effectiveMode === 'selfDrive') {
+      const dr = await queryDriving(false);
+      if (dr) return dr;
+      return {
+        minutes: Math.max(5, Math.round((distKm / 40) * 60 + 5)),
         mode: 'drive',
         subMode: 'selfDrive',
         km: distKm,
@@ -1277,29 +1373,13 @@ async function segmentMinutes(from, to, city, mode = 'transit') {
         tolls: null,
       };
     }
-    if (distKm < 1.2) {
-      const data = await amapCall('/v3/direction/walking', {
-        origin: `${from.lng},${from.lat}`,
-        destination: `${to.lng},${to.lat}`,
-        extensions: 'base',
-      });
-      const d = parseInt(data?.route?.paths?.[0]?.distance, 10);
-      const t = parseInt(data?.route?.paths?.[0]?.duration, 10);
-      if (Number.isFinite(t)) {
-        const meters = Number.isFinite(d) ? Math.round(d) : Math.round(distKm * 1000);
-        return {
-          minutes: Math.max(3, Math.round(t / 60)),
-          mode: 'walk',
-          subMode: 'walk',
-          km: meters / 1000,
-          routeSummary: meters > 0 ? `步行 ${meters}米` : null,
-          walkingMeters: meters > 0 ? meters : null,
-          transitCost: null,
-          taxiCost: null,
-          tolls: null,
-        };
-      }
+
+    // 常规 transit（非显式地铁/公交）在短距离 <1.2km 时自动优化为步行
+    if (!explicitMode && distKm < 1.2) {
+      const w = await queryWalking();
+      if (w) return w;
     }
+
     const data = await amapCall('/v3/direction/transit/integrated', {
       origin: `${from.lng},${from.lat}`,
       destination: `${to.lng},${to.lat}`,
@@ -1316,7 +1396,7 @@ async function segmentMinutes(from, to, city, mode = 'transit') {
       return {
         minutes: Math.max(5, Math.round(t / 60)),
         mode: 'transit',
-        subMode: detail.subMode,
+        subMode: explicitMode === 'subway' || explicitMode === 'bus' ? explicitMode : detail.subMode,
         km: Number.isFinite(d) ? d / 1000 : distKm,
         routeSummary: detail.routeSummary,
         walkingMeters: detail.walkingMeters,
@@ -1326,43 +1406,20 @@ async function segmentMinutes(from, to, city, mode = 'transit') {
       };
     }
     // 高德无公交方案时，自动降级查询真实驾车/打车路线
-    const dr = await amapCall('/v3/direction/driving', {
-      origin: `${from.lng},${from.lat}`,
-      destination: `${to.lng},${to.lat}`,
-      strategy: '0',
-      extensions: 'base',
-    });
-    const p0 = dr?.route?.paths?.[0];
-    const dt = parseInt(p0?.duration, 10);
-    const dd = parseFloat(p0?.distance);
-    if (Number.isFinite(dt)) {
-      const taxiCost = Number.isFinite(parseFloat(dr?.route?.taxi_cost)) && parseFloat(dr.route.taxi_cost) > 0
-        ? Math.round(parseFloat(dr.route.taxi_cost))
-        : null;
-      return {
-        minutes: Math.max(5, Math.round(dt / 60)),
-        mode: 'transit',
-        subMode: 'taxi',
-        km: Number.isFinite(dd) ? dd / 1000 : distKm,
-        routeSummary: buildDrivingSummary(p0, dr?.route, { isTaxi: true }),
-        walkingMeters: null,
-        transitCost: null,
-        taxiCost,
-        tolls: null,
-      };
-    }
+    const tx = await queryDriving(true);
+    if (tx) return { ...tx, mode: 'transit' };
   } catch { /* 估算兜底 */ }
-  const est = walk > 30 ? distKm / 25 * 60 + 10 : walk;
-  const fallbackMode = walk > 30 ? 'transit' : 'walk';
+  const est = walk > 30 ? (distKm / 25) * 60 + 10 : walk;
+  const fallbackMode = explicitMode || (walk > 30 ? 'transit' : 'walk');
   return {
     minutes: Math.max(5, Math.round(est)),
-    mode: fallbackMode,
+    mode: fallbackMode === 'taxi' || fallbackMode === 'selfDrive' ? 'drive' : fallbackMode,
     subMode: fallbackMode,
     km: distKm,
     routeSummary: null,
     walkingMeters: null,
     transitCost: null,
-    taxiCost: null,
+    taxiCost: fallbackMode === 'taxi' ? Math.max(12, Math.round(12 + Math.max(0, distKm - 3) * 2.6)) : null,
     tolls: null,
   };
 }
@@ -1440,7 +1497,35 @@ const VEHICLE_CONF = {
   ship: { hubKw: '港口', fallbackCode: '150300', hubKind: 'port', speedKmh: 40, emoji: '⛴️', label: '轮船', prep: 60 },
 };
 
-async function buildIntercityPrefix(fromCity, toCity, vehicle, warnings) {
+function pickGoldenOutbound(list = []) {
+  if (!Array.isArray(list) || !list.length) return null;
+  const withMin = list
+    .map((s) => ({ s, m: parseHm(s.depTime) }))
+    .filter((x) => x.m != null);
+  if (!withMin.length) return null;
+  const ideal = withMin.filter((x) => x.m >= 540 && x.m <= 690); // 09:00–11:30
+  if (ideal.length) return ideal[0].s;
+  const good = withMin.filter((x) => x.m >= 480 && x.m <= 750); // 08:00–12:30
+  if (good.length) return good[0].s;
+  const morning = withMin.filter((x) => x.m >= 450);
+  return (morning[0] || withMin[0]).s;
+}
+
+function pickGoldenReturn(list = []) {
+  if (!Array.isArray(list) || !list.length) return null;
+  const withMin = list
+    .map((s) => ({ s, m: parseHm(s.depTime) }))
+    .filter((x) => x.m != null);
+  if (!withMin.length) return null;
+  const ideal = withMin.filter((x) => x.m >= 1020 && x.m <= 1230); // 17:00–20:30
+  if (ideal.length) return ideal[0].s;
+  const good = withMin.filter((x) => x.m >= 930 && x.m <= 1290); // 15:30–21:30
+  if (good.length) return good[0].s;
+  const beforeNight = withMin.filter((x) => x.m <= 1320);
+  return (beforeNight[beforeNight.length - 1] || withMin[withMin.length - 1]).s;
+}
+
+async function buildIntercityPrefix(fromCity, toCity, vehicle, warnings, { db = null } = {}) {
   const conf = VEHICLE_CONF[vehicle] || VEHICLE_CONF.highSpeedTrain;
   const o = await geocodeCity(fromCity);
   const dest = await geocodeCity(toCity);
@@ -1449,17 +1534,32 @@ async function buildIntercityPrefix(fromCity, toCity, vehicle, warnings) {
     return null;
   }
   const distKm = haversineKm(o, dest);
+
+  // 1. 优先从本地航班/高铁时刻库挑选黄金时刻的真实班次（含精确枢纽坐标）
+  let seedOutbound = null;
+  let seedReturn = null;
+  if (db) {
+    try {
+      const outList = querySchedules(db, { from: fromCity, to: toCity, vehicle });
+      seedOutbound = pickGoldenOutbound(outList);
+      const retList = querySchedules(db, { from: toCity, to: fromCity, vehicle });
+      seedReturn = pickGoldenReturn(retList);
+    } catch { /* ignore schedule lookup error */ }
+  }
+
   let data = null;
-  try {
-    data = await amapCall('/v3/intercity/transit', {
-      origin: `${o.lng},${o.lat}`,
-      destination: `${dest.lng},${dest.lat}`,
-      cityd: fromCity,
-      dstd: toCity,
-      strategy: '0',
-      extensions: 'all',
-    });
-  } catch {}
+  if (!seedOutbound) {
+    try {
+      data = await amapCall('/v3/intercity/transit', {
+        origin: `${o.lng},${o.lat}`,
+        destination: `${dest.lng},${dest.lat}`,
+        cityd: fromCity,
+        dstd: toCity,
+        strategy: '0',
+        extensions: 'all',
+      });
+    } catch {}
+  }
   const mapLine = (x, kind) => ({
     kind,
     no: x.line_name || x.flight_no || x.train_no || '',
@@ -1470,36 +1570,69 @@ async function buildIntercityPrefix(fromCity, toCity, vehicle, warnings) {
     depName: x.dep_airport || x.dep_station || '',
     arrName: x.arr_airport || x.arr_station || '',
   });
-  // 只在用户选定的工具类型里选班次
-  const pool = vehicle === 'flight'
-    ? (data?.flight || []).map((f) => mapLine(f, 'flight')).filter((l) => parseHm(l.dep) != null && parseHm(l.arr) != null)
-    : (vehicle === 'bus'
-        ? (data?.bus || []).map((b) => mapLine(b, 'bus')).filter((l) => parseHm(l.dep) != null && parseHm(l.arr) != null)
-        : (data?.train || []).map((t) => mapLine(t, 'train')).filter((l) => parseHm(l.dep) != null && parseHm(l.arr) != null));
+  const pool = !seedOutbound
+    ? (vehicle === 'flight'
+        ? (data?.flight || []).map((f) => mapLine(f, 'flight')).filter((l) => parseHm(l.dep) != null && parseHm(l.arr) != null)
+        : (vehicle === 'bus'
+            ? (data?.bus || []).map((b) => mapLine(b, 'bus')).filter((l) => parseHm(l.dep) != null && parseHm(l.arr) != null)
+            : (data?.train || []).map((t) => mapLine(t, 'train')).filter((l) => parseHm(l.dep) != null && parseHm(l.arr) != null)))
+    : [];
   pool.sort((a, b) => parseHm(a.dep) - parseHm(b.dep));
 
   let line;
-  if (pool.length) {
-    // 班次建议：优先早上出发（到达后还能玩半天）
+  let isFixedSchedule = false;
+  let lineDistKm = distKm;
+  if (seedOutbound) {
+    line = {
+      kind: vehicle,
+      no: seedOutbound.scheduleNo || '',
+      dep: seedOutbound.depTime,
+      arr: seedOutbound.arrTime,
+      dur: seedOutbound.durationMinutes || Math.max(45, (parseHm(seedOutbound.arrTime) ?? 0) - (parseHm(seedOutbound.depTime) ?? 0)),
+      price: null,
+      depName: seedOutbound.depHubInfo?.name || seedOutbound.depHub || '',
+      arrName: seedOutbound.arrHubInfo?.name || seedOutbound.arrHub || '',
+    };
+    if (Number.isFinite(seedOutbound.distanceKm) && seedOutbound.distanceKm > 0) {
+      lineDistKm = seedOutbound.distanceKm;
+    }
+    isFixedSchedule = true;
+  } else if (pool.length) {
+    // 班次建议：优先 09:00–11:30 出发，避免凌晨出门
+    const ideal = pool.filter((l) => {
+      const m = parseHm(l.dep);
+      return m >= 540 && m <= 690;
+    });
     const morning = pool.filter((l) => {
       const m = parseHm(l.dep);
-      return m >= 450 && m <= 690;
+      return m >= 450 && m <= 750;
     });
-    line = morning[0] || pool[0];
+    line = ideal[0] || morning[0] || pool[0];
   } else {
-    // 高德跨城班次接口需企业认证（10002）：按用户选定工具的典型速度估算在途时长，班次号待用户预订时填
+    // 无时刻库记录时：默认采用人性化的 09:30（航班）/ 08:30（高铁）出发，告别凌晨 4 点地铁
     const buffer = vehicle === 'flight' ? 50 : 20;
     const dur = Math.max(45, Math.round((distKm / conf.speedKmh) * 60 + buffer));
-    const dep = vehicle === 'flight' ? 510 : 480;
+    const dep = vehicle === 'flight' ? 570 : 510;
     line = { kind: vehicle, no: '', dep: fmt(dep), arr: fmt(dep + dur), dur, price: null, depName: '', arrName: '' };
-    warnings.push('跨城班次实时查询需要高德企业认证，已按你选的交通工具和典型时长生成建议时段，预订时选早班（到达后还能玩半天）');
+    warnings.push('跨城班次实时查询需要高德企业认证，已按你选的交通工具和典型时长生成建议时段（可点击航班卡切换真实班次）');
   }
   const depMin = parseHm(line.dep);
   const arrMin = parseHm(line.arr);
   const hubKw = conf.hubKw;
   const fallbackCode = conf.fallbackCode;
 
-  const mkHub = async (cityName, ref) => {
+  const mkHub = async (cityName, ref, hubInfo = null) => {
+    if (hubInfo && Number.isFinite(hubInfo.latitude) && Number.isFinite(hubInfo.longitude)) {
+      return {
+        lng: hubInfo.longitude,
+        lat: hubInfo.latitude,
+        name: hubInfo.name || `${cityName}${hubKw}`,
+        address: hubInfo.address || cityName,
+        city: hubInfo.city || cityName,
+        typecode: fallbackCode,
+        rating: 0,
+      };
+    }
     const pois = await queryPois(cityName, { keywords: hubKw }, 1);
     const poi = pois.map(normalizePoi).find(Boolean);
     return {
@@ -1512,8 +1645,8 @@ async function buildIntercityPrefix(fromCity, toCity, vehicle, warnings) {
       rating: poi ? poi.rating : 0,
     };
   };
-  const depPoi = await mkHub(fromCity, o);
-  const arrPoi = await mkHub(toCity, dest);
+  const depPoi = await mkHub(fromCity, o, seedOutbound?.depHubInfo);
+  const arrPoi = await mkHub(toCity, dest, seedOutbound?.arrHubInfo);
 
   // 出发枢纽：提前到达（飞机提前150分钟/火车60/大巴45），停留即候车，离开=发车
   const hubArr = depMin - conf.prep;
@@ -1522,8 +1655,8 @@ async function buildIntercityPrefix(fromCity, toCity, vehicle, warnings) {
   depHub.transport = {
     type: 'taxi',
     scope: 'intraCity',
-    durationMinutes: 90,
-    departureTime: fmt(hubArr - 90),
+    durationMinutes: 60,
+    departureTime: fmt(hubArr - 60),
     arrivalTime: fmt(hubArr),
   };
   // 到达枢纽：下机/出站45分钟
@@ -1536,12 +1669,28 @@ async function buildIntercityPrefix(fromCity, toCity, vehicle, warnings) {
     departureTime: line.dep,
     arrivalTime: line.arr,
     durationMinutes: line.dur,
+    distance: Math.round(lineDistKm * 1000),
     price: line.price,
+    isFixed: isFixedSchedule,
+    estimated: !isFixedSchedule,
   };
   warnings.push(
     `跨城交通建议：${conf.emoji} ${line.no ? line.no + ' ' : ''}${fromCity} ${line.dep} → ${toCity} ${line.arr}${line.price ? `（约¥${line.price}）` : ''}，第1天行程从到达后开始`
   );
-  return { depHub, arrHub, depMin, arrMin, depPoi, arrPoi, distKm, dur: line.dur, conf, originGeo: o, destGeo: dest };
+  return {
+    depHub,
+    arrHub,
+    depMin,
+    arrMin,
+    depPoi,
+    arrPoi,
+    distKm: lineDistKm,
+    dur: line.dur,
+    conf,
+    originGeo: o,
+    destGeo: dest,
+    returnSchedule: seedReturn || null,
+  };
 }
 
 async function buildIntercityReturn(prefix, fromCity, toCity, vehicle, lastDay, driveMode, warnings) {
@@ -1650,7 +1799,7 @@ const BUDGET_STARS = { economy: [2, 3], comfort: [3, 4], luxury: [4, 5] };
 
 // 多目标酒店评分：位置(当晚余下+次日上午的加权重心) + 口碑 + 星级档 + 亲子加分
 // 返回前3候选（含推荐理由），装修年份/房型库存高德无数据→靠候选对比+预订时核实
-async function findHotels(anchors, budgetKey, party) {
+async function findHotels(anchors, budgetKey, party, { resortKeyword = null, city = null } = {}) {
   try {
     let W = 0, lng = 0, lat = 0;
     for (const a of anchors) {
@@ -1659,6 +1808,9 @@ async function findHotels(anchors, budgetKey, party) {
       lat += a.poi.lat * a.w;
     }
     const c = { lng: lng / W, lat: lat / W };
+    const inferredResort = resortKeyword || extractResortKeyword(anchors.map((a) => a.poi?.name || '').join(' '));
+    const anchorCity = city || anchors.find((a) => a.poi?.city)?.poi?.city || '';
+
     const data = await amapCall('/v3/place/around', {
       location: `${c.lng.toFixed(6)},${c.lat.toFixed(6)}`,
       types: '100000',
@@ -1668,36 +1820,62 @@ async function findHotels(anchors, budgetKey, party) {
       extensions: 'all',
       sortrule: 'weight',
     });
-    const BAD_HOTEL_RE = /迷你仓|仓库|菜|餐厅|饭店|酒楼|酒吧|茶馆|咖啡|洗浴|足浴|网吧|棋牌|KTV|美容|美发|影院|停车场|售票|服务台/;
-    const allNormalized = (data?.pois || [])
-      .map((p) => normalizePoi(p)) // cost 已在 normalizePoi 内归一（SR-02），此处不再重复赋值
-      .filter((h) => h && !BAD_HOTEL_RE.test(h.name || ''));
+    const rawPois = [...(data?.pois || [])];
+    // 若当天是主题度假区（如长隆、迪士尼、环球），补充精确检索官方品牌度假酒店
+    if (inferredResort && anchorCity) {
+      try {
+        const extra = await queryPois(anchorCity, { keywords: `${inferredResort}酒店`, types: '100100' }, 1);
+        const seen = new Set(rawPois.map((p) => p?.id).filter(Boolean));
+        for (const p of extra) {
+          if (p && p.id && !seen.has(p.id)) {
+            seen.add(p.id);
+            rawPois.push(p);
+          }
+        }
+      } catch { /* ignore extra resort search error */ }
+    }
+
+    const BAD_HOTEL_RE = /迷你仓|仓库|菜|餐厅|饭店|酒楼|酒吧|茶馆|咖啡|洗浴|足浴|网吧|棋牌|KTV|美容|美发|影院|停车场|售票|服务台|暂停营业|停止营业|歇业|停业|已关闭|装修中/;
+    const avoidLowEnd = budgetKey !== 'budget' && budgetKey !== 'economy' || (party?.children || 0) > 0;
+    const allNormalized = rawPois
+      .map((p) => normalizePoi(p))
+      .filter((h) => h && !BAD_HOTEL_RE.test(h.name || '') && !CLOSED_STATUS_RE.test(h.name || ''));
     const strictHotels = allNormalized.filter((h) => /^(1001|1002)/.test(String(h.typecode || '')));
-    const hotels = strictHotels.length ? strictHotels : allNormalized;
+    let hotels = strictHotels.length ? strictHotels : allNormalized;
+    if (avoidLowEnd) {
+      const filteredQuality = hotels.filter((h) => !LOW_END_HOTEL_RE.test(h.name || ''));
+      if (filteredQuality.length) hotels = filteredQuality;
+    }
     if (!hotels.length) return [];
 
-    // 价格档宽松过滤：档内优先，无档内则任何有价格的，再不行全部
+    const isOfficialResortHotel = (h) => {
+      if (!inferredResort) return false;
+      if (!String(h.name || '').includes(inferredResort)) return false;
+      return Math.min(...anchors.map((a) => haversineKm(h, a.poi))) <= 4.5;
+    };
+
+    // 价格档宽松过滤：档内优先，官方度假酒店在度假区日豁免价格/星级上限
     const range = BUDGET_RANGE[budgetKey];
     let pool = hotels.filter((h) => {
+      if (isOfficialResortHotel(h)) return true;
       const cst = parseCost(h.cost);
       if (!cst) return false;
       if (range.max != null && cst.low > range.max) return false;
       if (range.min != null && cst.high < range.min) return false;
       return true;
     });
-    if (!pool.length) pool = hotels.filter((h) => parseCost(h.cost));
+    if (!pool.some(parseCost)) {
+      pool = [];
+    } else if (!pool.length) {
+      pool = hotels.filter((h) => parseCost(h.cost) || isOfficialResortHotel(h));
+    }
 
-    // 【SR-04b】FX-06a 探针实测：酒店 `biz_ext.cost` **0/20 全空** → 上面两级价格过滤
-    // 必然落空，最终 `pool = hotels` 全量，预算档（economy/comfort/luxury）对选酒店
-    // **零影响** —— 这是创建页与 PRD 明确承诺的能力，属承诺落空而非技术瑕疵。
-    // 兜底：价格不可用时改用**星级档**过滤，星级来自高德 POI 类型文本（`p.type`，
-    // 与 `cost` 无关，不受"酒店无价格源"影响），且 `BUDGET_STARS` 与下方评分用的是
-    // 同一张表，口径一致。仍为空才退回全量（优雅降级，不会比修复前更差）。
+    // 兜底：价格不可用时改用星级档过滤（官方度假酒店豁免舒适档 5 星上限）
     let budgetBasis = 'price';
     if (!pool.length) {
       budgetBasis = 'star';
       const stars = BUDGET_STARS[budgetKey] || [];
-      pool = hotels.filter((h) => stars.includes(starFromType(h.typeText || '')));
+      pool = hotels.filter((h) => isOfficialResortHotel(h) || stars.includes(starFromType(h.typeText || '')));
     }
     if (!pool.length) {
       budgetBasis = 'none';
@@ -1715,24 +1893,26 @@ async function findHotels(anchors, budgetKey, party) {
       const posScore = normPos(weightedDist(h));
       const ratingScore = Math.min(1, (h.rating || 3.5) / 5);
       const star = starFromType(h.typeText || '');
-      const starScore = star == null ? 0.4 : targetStars.includes(star) ? 1 : Math.min(Math.abs(star - targetStars[0]), Math.abs(star - targetStars[1])) === 1 ? 0.6 : 0.2;
-      const familyBonus = party.children > 0 && /亲子|家庭|套房|公寓/.test(h.name) ? 0.12 : 0;
-      const total = 0.45 * posScore + 0.3 * ratingScore + 0.15 * starScore + familyBonus;
+      const officialResort = isOfficialResortHotel(h);
+      const starScore = officialResort
+        ? 1
+        : (star == null ? 0.4 : targetStars.includes(star) ? 1 : Math.min(Math.abs(star - targetStars[0]), Math.abs(star - targetStars[1])) === 1 ? 0.6 : 0.2);
+      const familyBonus = party.children > 0 && /亲子|家庭|套房|公寓|熊猫/.test(h.name) ? 0.12 : 0;
+      const resortBonus = officialResort ? 0.40 : 0;
+      const total = 0.45 * posScore + 0.3 * ratingScore + 0.15 * starScore + familyBonus + resortBonus;
 
       const nearest = Math.min(...anchors.map((a) => haversineKm(h, a.poi)));
       const bits = [`位置${posScore >= 0.66 ? '优' : posScore >= 0.33 ? '良' : '一般'}·距行程点${nearest.toFixed(1)}km`];
+      if (officialResort) bits.push('官方度假区酒店');
       if (h.rating) bits.push(`口碑${h.rating}`);
-      // 【SR-04a】旧写法 `if (h.cost) bits.push(\`¥${h.cost}\`)` 会拼出**悬空的 ¥**：
-      // `biz_ext.cost` 无值时是空数组 `[]`，在 JS 里 truthy → 推荐理由变成
-      // 「位置优·口碑4.6·¥·四星」。现在统一走 `costText()` —— 与 :581/:587 的
-      // `parseCost()` 同一套口径，且无价返回 null → 整段跳过，不拼接。
       const costLabel = costText(h.cost);
       if (costLabel) bits.push(costLabel);
       if (star) bits.push(star === 5 ? '五星' : star === 4 ? '四星' : star === 3 ? '三星' : '经济连锁');
       if (familyBonus) bits.push('或有亲子房型');
-      // 【SR-04b 诚实降级】预算档没有按价格生效时，明说是按什么匹配的，不假装按价格选过
-      if (budgetBasis === 'star') bits.push('档位按星级匹配（参考价缺失）');
-      else if (budgetBasis === 'none') bits.push('档位未生效（参考价与星级均不可用）');
+      if (!officialResort) {
+        if (budgetBasis === 'star') bits.push('档位按星级匹配（参考价缺失）');
+        else if (budgetBasis === 'none') bits.push('档位未生效（参考价与星级均不可用）');
+      }
       return { poi: h, score: total, reason: bits.join('·') };
     });
     scored.sort((a, b) => b.score - a.score);
@@ -1945,7 +2125,7 @@ async function llmAssign(candidates, days, interestLabels, desc = '') {
   }
 }
 
-export async function generateTrip(input) {
+export async function generateTrip(input, { db = null } = {}) {
   return runFiveStagePipeline(input || {}, {
     queryPois,
     normalizePoi,
@@ -1958,7 +2138,8 @@ export async function generateTrip(input) {
     segmentMinutes,
     findRestStop,
     findRentalHub,
-    buildIntercityPrefix,
+    buildIntercityPrefix: (fromCity, toCity, vehicle, warnings) =>
+      buildIntercityPrefix(fromCity, toCity, vehicle, warnings, { db }),
     toLocation,
     fmt,
     toMin,
@@ -1977,10 +2158,10 @@ export async function generateTrip(input) {
   });
 }
 
-export function registerPlannerRoutes(app) {
+export function registerPlannerRoutes(app, db = null) {
   app.post('/api/planner/generate', async (req, res, next) => {
     try {
-      const result = await generateTrip(req.body || {});
+      const result = await generateTrip(req.body || {}, { db });
       res.json(result);
     } catch (e) { next(e); }
   });

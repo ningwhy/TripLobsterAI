@@ -189,7 +189,7 @@ class TripDay {
   factory TripDay.fromJson(Map<String, dynamic> json) => TripDay(
     id: json['id'],
     date: DateTime.parse(json['date']),
-    dayNumber: json['dayNumber'],
+    dayNumber: (json['dayNumber'] as num?)?.round() ?? 1,
     // 向后兼容：旧数据缺 locations → 空列表，不抛异常
     locations: (json['locations'] as List? ?? const [])
         .whereType<Map>()
@@ -588,18 +588,20 @@ class Location {
         id: json['id'],
         name: json['name'],
         address: (json['address'] as String?) ?? '',
-        latitude: json['latitude'],
-        longitude: json['longitude'],
+        latitude: (json['latitude'] as num?)?.toDouble(),
+        longitude: (json['longitude'] as num?)?.toDouble(),
         city: json['city'],
         district: json['district'],
         type: LocationType.values.firstWhere((e) => e.name == json['type'], orElse: () => LocationType.other),
         hubKind: json['hubKind'],
-        stayMinutes: json['stayMinutes'],
-        transportMinutes: json['transportMinutes'],
+        stayMinutes: (json['stayMinutes'] as num?)?.round(),
+        transportMinutes: (json['transportMinutes'] as num?)?.round(),
     openTime: json['openTime'],
     closeTime: json['closeTime'],
     isAutoAdded: json['isAutoAdded'] ?? false,
-    transport: json['transport'] != null ? Transport.fromJson(json['transport']) : null,
+    transport: json['transport'] is Map
+        ? Transport.fromJson(Map<String, dynamic>.from(json['transport'] as Map))
+        : null,
     photoIds: List<String>.from(json['photoIds'] ?? []),
     hotelCandidates: (json['hotelCandidates'] as List?)
         ?.map((e) => Map<String, dynamic>.from(e as Map))
@@ -797,17 +799,17 @@ class Transport {
     flightNumber: json['flightNumber'],
     departureTime: json['departureTime'],
     arrivalTime: json['arrivalTime'],
-    durationMinutes: json['durationMinutes'],
-    distance: json['distance']?.toDouble(),
+    durationMinutes: (json['durationMinutes'] as num?)?.round(),
+    distance: (json['distance'] as num?)?.toDouble(),
     // T02 新增：向后兼容 —— 旧数据缺字段为 null，不抛异常
-    price: json['price'] as num?,
+    price: (json['price'] as num?)?.toDouble(),
     isFixed: json['isFixed'] as bool?,
     estimated: json['estimated'] as bool?,
     // 五段式流水线：高德实时路径详情（旧数据缺键一律 null）
     routeSummary: json['routeSummary'] as String?,
     walkingMeters: (json['walkingMeters'] as num?)?.round(),
-    transitCost: json['transitCost'] as num?,
-    taxiCost: json['taxiCost'] as num?,
+    transitCost: (json['transitCost'] as num?)?.toDouble(),
+    taxiCost: (json['taxiCost'] as num?)?.toDouble(),
     // 元素双轨三时刻：线元素真实轨与沿途照片（旧数据缺键一律 null / 空列表）
     actualDepartureTime: json['actualDepartureTime'] as String?,
     actualDurationMinutes: (json['actualDurationMinutes'] as num?)?.round(),
@@ -850,8 +852,8 @@ class HomeLocation {
     id: json['id'],
     name: json['name'],
     address: json['address'],
-    latitude: json['latitude']?.toDouble(),
-    longitude: json['longitude']?.toDouble(),
+    latitude: (json['latitude'] as num?)?.toDouble(),
+    longitude: (json['longitude'] as num?)?.toDouble(),
     city: json['city'],
     district: json['district'],
   );

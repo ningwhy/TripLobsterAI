@@ -19,9 +19,91 @@ import {
 // ---------- M2 止血（防 DoS / 防高德配额被放大） ----------
 // 入参上限：超限在进入高德前直接 400，错误信息回显实际数量，方便客户端定位
 const MAX_CITIES = 8;              // 单次 corridor 最多城市数
-const MAX_TOTAL_LOCATIONS = 50;    // 单次 recalc 全行程最多地点数
-// 限流：corridor / recalc 各自独立 5 次/分/IP（复用 util.js 的 makeRateLimit，零新依赖）
-const MULTICITY_RATE = { windowMs: 60_000, max: 5 };
+const MAX_TOTAL_LOCATIONS = 140;   // 单次 recalc 全行程最多地点数（5-10 天含住宿镜像与枢纽约 45-95 点）
+// 限流：按操作成本分档独立限流
+const CORRIDOR_RATE = { windowMs: 60_000, max: 8 };
+const RECALC_RATE = { windowMs: 60_000, max: 40 };
+const EDGE_ROUTE_RATE = { windowMs: 60_000, max: 60 };
+
+const ALLOWED_INTRA_MODES = new Set(['taxi', 'walk', 'subway', 'transit', 'selfDrive', 'bus']);
+const PARK_NAME_RE = /长隆|迪士尼|环球影城|环球度假区|欢乐谷|海洋王国|方特|乐高/;
+const EDGE_MODE_TYPE = {
+  walk: 'walk',
+  transit: 'transit',
+  subway: 'subway',
+  bus: 'bus',
+  taxi: 'taxi',
+  drive: 'selfDrive',
+  selfDrive: 'selfDrive',
+};
+
+function normNameKey(name = '') {
+  return String(name || '').replace(/[\s()（）·\-_,，。、]/g, '').toLowerCase();
+}
+
+function sameCityName(a = '', b = '') {
+  const ca = String(a || '').replace(/(市|特别行政区|地区|自治州)$/, '').trim();
+  const cb = String(b || '').replace(/(市|特别行政区|地区|自治州)$/, '').trim();
+  return Boolean(ca && cb && ca === cb);
+}
+
+/**
+ * 单边同城交通方式实时算路接口（供前端「修改市内交通方式」即时获取高德真实耗时/路线/费用）
+ */
+export async function computeEdgeRoute(input = {}) {
+  const from = input.from || {};
+  const to = input.to || {};
+  const rawVehicle = String(input.vehicle || 'transit').trim();
+  const vehicle = ALLOWED_INTRA_MODES.has(rawVehicle) ? rawVehicle : 'transit';
+  const departClock = input.departureTime ? toMin(input.departureTime) : null;
+
+  const fromLat = Number(from.latitude ?? from.lat);
+  const fromLng = Number(from.longitude ?? from.lng);
+  const toLat = Number(to.latitude ?? to.lat);
+  const toLng = Number(to.longitude ?? to.lng);
+
+  if (![fromLat, fromLng, toLat, toLng].every(Number.isFinite)) {
+    const e = new Error('缺少起终点经纬度坐标');
+    e.status = 400;
+    e.expose = true;
+    throw e;
+  }
+
+  const city = String(to.city || from.city || '').trim();
+  const seg = await segmentMinutes(
+    { lat: fromLat, lng: fromLng, city: String(from.city || city) },
+    { lat: toLat, lng: toLng, city },
+    city,
+    vehicle,
+    { departClock },
+  );
+  if (!seg) {
+    const e = new Error('暂未查询到该交通方式路线');
+    e.status = 502;
+    e.expose = true;
+    throw e;
+  }
+
+  const depMin = departClock;
+  const arrMin = depMin != null ? depMin + seg.minutes : null;
+  const resolvedType = EDGE_MODE_TYPE[vehicle] || EDGE_MODE_TYPE[seg.subMode] || 'transit';
+  return {
+    transport: {
+      type: resolvedType,
+      scope: 'intraCity',
+      isFixed: true,
+      estimated: false,
+      durationMinutes: seg.minutes,
+      distance: Math.round((seg.km || 0) * 1000),
+      departureTime: depMin != null ? fmt(depMin) : (input.departureTime || null),
+      arrivalTime: arrMin != null ? fmt(arrMin) : null,
+      routeSummary: seg.routeSummary ?? null,
+      walkingMeters: seg.walkingMeters ?? null,
+      transitCost: seg.transitCost ?? null,
+      taxiCost: seg.taxiCost ?? null,
+    },
+  };
+}
 
 // ---------- S3 城市排序（纯函数，可单测） ----------
 // 最近邻 + 2-opt。优化用直线距离（便宜），最终段间耗时再用高德真实路网算。
@@ -840,38 +922,53 @@ export async function recalcTrip(input, { travelFn = null } = {}) {
     e.status = 400; e.expose = true; throw e;
   }
   const scope = input.scope === 'trip' ? 'trip' : 'day';
-  const mode = trip.tripMode === 'pureTransit' ? 'transit' : 'drive';
+  const defaultMode = trip.tripMode === 'pureTransit' ? 'transit' : 'drive';
   const warnings = [];
   const dirCache = makeCache(30 * 60 * 1000); // 段间算路缓存：编辑重算不重复烧高德配额（direction 类不进 amapProxy 缓存）
-  const doTravel = travelFn || (async (from, to) => {
-    if (![from.longitude, from.latitude, to.longitude, to.latitude].every(Number.isFinite)) return null;
-    const key = `${mode}|${from.longitude.toFixed(4)},${from.latitude.toFixed(4)}|${to.longitude.toFixed(4)},${to.latitude.toFixed(4)}`;
-    const hit = dirCache.get(key);
-    if (hit) return hit;
-    const t = await segmentMinutes(
-      { lng: from.longitude, lat: from.latitude, city: from.city || '' },
-      { lng: to.longitude, lat: to.latitude, city: to.city || '' },
-      to.city || from.city || '',
-      mode
-    );
-    if (t) dirCache.set(key, t);
-    return t;
-  });
 
-  const EDGE_MODE_TYPE = {
-    walk: 'walk',
-    transit: 'transit',
-    subway: 'subway',
-    bus: 'bus',
-    taxi: 'taxi',
-    drive: 'selfDrive',
-    selfDrive: 'selfDrive',
+  const resolveEdgeMode = (loc) => {
+    const t = loc?.transport;
+    if (
+      t &&
+      t.scope === 'intraCity' &&
+      (t.isFixed === true || t.userEdited === true) &&
+      ALLOWED_INTRA_MODES.has(t.type)
+    ) {
+      return { reqMode: t.type, pinnedType: t.type };
+    }
+    return { reqMode: defaultMode, pinnedType: null };
   };
-  const buildEdgeTransport = (t, depMin, arrMin, existing = null) => {
-    const typeKey = t.subMode || mode;
+
+  const doTravel = travelFn
+    ? async (from, to, reqMode = defaultMode, departClock = null) => {
+        const res = await travelFn(from, to, reqMode, departClock);
+        if (!res) return null;
+        return reqMode && reqMode !== defaultMode && ['taxi', 'walk', 'subway', 'bus', 'selfDrive'].includes(reqMode)
+          ? { ...res, subMode: res.subMode || reqMode }
+          : res;
+      }
+    : (async (from, to, reqMode = defaultMode, departClock = null) => {
+        if (![from.longitude, from.latitude, to.longitude, to.latitude].every(Number.isFinite)) return null;
+        const nightBucket = Number.isFinite(departClock) && ((((departClock % 1440) + 1440) % 1440) < 375 || (((departClock % 1440) + 1440) % 1440) >= 1365) ? 'N' : 'D';
+        const key = `${reqMode}|${nightBucket}|${from.longitude.toFixed(4)},${from.latitude.toFixed(4)}|${to.longitude.toFixed(4)},${to.latitude.toFixed(4)}`;
+        const hit = dirCache.get(key);
+        if (hit) return hit;
+        const t = await segmentMinutes(
+          { lng: from.longitude, lat: from.latitude, city: from.city || '' },
+          { lng: to.longitude, lat: to.latitude, city: to.city || '' },
+          to.city || from.city || '',
+          reqMode,
+          { departClock },
+        );
+        if (t) dirCache.set(key, t);
+        return t;
+      });
+
+  const buildEdgeTransport = (t, depMin, arrMin, existing = null, pinnedType = null) => {
+    const typeKey = pinnedType || t.subMode || defaultMode;
     const edge = {
       ...(existing?.id ? { id: existing.id } : {}),
-      type: EDGE_MODE_TYPE[typeKey] || (mode === 'drive' ? 'selfDrive' : 'transit'),
+      type: EDGE_MODE_TYPE[typeKey] || (defaultMode === 'drive' ? 'selfDrive' : 'transit'),
       scope: 'intraCity',
       durationMinutes: t.minutes,
       distance: Math.round((t.km || 0) * 1000),
@@ -882,6 +979,10 @@ export async function recalcTrip(input, { travelFn = null } = {}) {
       transitCost: t.transitCost ?? null,
       taxiCost: t.taxiCost ?? null,
     };
+    if (pinnedType) {
+      edge.isFixed = true;
+      edge.estimated = false;
+    }
     // 保留线元素的真实轨与沿途照片关联（行中重算不抹除已采集事实）
     if (existing) {
       for (const k of ['actualDepartureTime', 'actualDurationMinutes', 'actualArrivalTime', 'actualTimeSource', 'photoIds']) {
@@ -891,11 +992,120 @@ export async function recalcTrip(input, { travelFn = null } = {}) {
     return edge;
   };
 
+  const isFixedIntercity = (l) =>
+    l?.type === 'transport' &&
+    l.transport?.scope === 'intercity' &&
+    l.transport?.isFixed === true &&
+    toMin(l.transport?.departureTime) !== null &&
+    toMin(l.transport?.arrivalTime) !== null;
+
+  const findNextSameCityDay = (curDayIdx, targetCity) => {
+    for (let j = curDayIdx + 1; j < trip.days.length; j++) {
+      const d = trip.days[j];
+      if (!d || !Array.isArray(d.locations)) continue;
+      const hasMatchCity = !targetCity || d.locations.some((x) => x && x.type !== 'transport' && x.type !== 'home' && sameCityName(x.city, targetCity));
+      if (hasMatchCity) return { day: d, index: j };
+    }
+    return null;
+  };
+
+  // ---------- 预处理 A：改选晚班去程航班后的闭园/深夜自动顺延至次日 ----------
+  for (let di = 0; di < trip.days.length; di++) {
+    const day = trip.days[di];
+    if (!day || !Array.isArray(day.locations) || day.locations.length < 2) continue;
+    const locs = day.locations;
+    const arrHubIdx = locs.findIndex((l) => isFixedIntercity(l));
+    if (arrHubIdx < 0 || arrHubIdx >= locs.length - 1) continue;
+    const arrHub = locs[arrHubIdx];
+    const hasPostStops = locs.slice(arrHubIdx + 1).some((l) => l.type !== 'hotel' && l.type !== 'home' && l.type !== 'transport');
+    if (!hasPostStops) continue; // 返程到达枢纽跳过
+
+    const arrMin = toMin(arrHub.transport.arrivalTime);
+    const hubStay = Math.max(15, parseInt(arrHub.stayMinutes, 10) || 45);
+    let estClock = arrMin + hubStay;
+    const hasDinnerLater = locs.slice(arrHubIdx + 1).some((l) => l.type === 'restaurant' && (l.mealFor === '晚餐' || (toMin(l.arrivalTime) ?? 0) >= 17 * 60));
+
+    const toKeep = locs.slice(0, arrHubIdx + 1);
+    const deferred = [];
+    for (let k = arrHubIdx + 1; k < locs.length; k++) {
+      const node = locs[k];
+      if (node.type === 'hotel' || node.type === 'home' || node.type === 'transport') {
+        if (node.type === 'transport' && node.hubKind === 'rental') {
+          estClock += (node.transportMinutes || 15) + (node.stayMinutes || 30);
+        }
+        toKeep.push(node);
+        continue;
+      }
+      const prevNode = toKeep[toKeep.length - 1];
+      const estTravel = node.transport?.durationMinutes ?? node.transportMinutes ?? (
+        prevNode && [prevNode.latitude, prevNode.longitude, node.latitude, node.longitude].every(Number.isFinite)
+          ? Math.max(10, Math.round(haversineKm({ lat: prevNode.latitude, lng: prevNode.longitude }, { lat: node.latitude, lng: node.longitude }) * 2.5))
+          : 30
+      );
+      const estArr = estClock + estTravel;
+      const stay = Math.max(15, parseInt(node.stayMinutes, 10) || 90);
+
+      // 1. 已过午后的午餐（>= 15:30 且当日已有晚餐或入夜）直接跳过
+      if (node.type === 'restaurant') {
+        const isLunch = node.mealFor === '午餐' || (toMin(node.arrivalTime) != null && toMin(node.arrivalTime) < 15 * 60);
+        if (isLunch && estArr >= 15 * 60 + 30 && (hasDinnerLater || estArr >= 17 * 60 + 30)) {
+          warnings.push(`航班较晚抵达，已移除过点的午餐「${node.name}」`);
+          continue;
+        }
+        toKeep.push(node);
+        estClock = estArr + stay;
+        continue;
+      }
+
+      // 2. 景点/商圈：核对闭园时间、全天乐园过晚或深夜 21:30 后
+      const closeMin = toMin(node.closeTime);
+      const openMin = toMin(node.openTime);
+      const pastClose = closeMin != null && (openMin == null || closeMin > openMin) && estArr + 45 > closeMin;
+      const latePark = (stay >= 240 || PARK_NAME_RE.test(node.name || '')) && estArr >= 15 * 60 + 30;
+      const tooLate = estArr >= 21 * 60 + 30;
+
+      if (pastClose || latePark || tooLate) {
+        deferred.push(node);
+        continue;
+      }
+      toKeep.push(node);
+      estClock = estArr + stay;
+    }
+
+    if (deferred.length) {
+      day.locations = toKeep;
+      const nextTarget = findNextSameCityDay(di, arrHub.city);
+      if (nextTarget) {
+        const nextLocs = nextTarget.day.locations;
+        const nextExistingKeys = new Set(nextLocs.map((x) => normNameKey(x.name)));
+        // 插在次日 dayStart 酒店镜像之后、晚餐/夜宿酒店之前
+        let insertAt = 0;
+        if (nextLocs[0]?.boundaryRole === 'dayStart' || nextLocs[0]?.type === 'home') insertAt = 1;
+        const firstHotelIdx = nextLocs.findIndex((x, idx) => idx >= insertAt && x.type === 'hotel' && x.boundaryRole !== 'dayStart');
+        const safePos = firstHotelIdx >= 0 ? Math.min(insertAt, firstHotelIdx) : insertAt;
+        const movedNames = [];
+        for (const item of deferred) {
+          if (!nextExistingKeys.has(normNameKey(item.name))) {
+            nextLocs.splice(safePos + movedNames.length, 0, item);
+            nextExistingKeys.add(normNameKey(item.name));
+          }
+          movedNames.push(`「${item.name}」`);
+        }
+        warnings.push(`航班较晚抵达，已将赶不上营业的${movedNames.join('、')}顺延至第${nextTarget.day.dayNumber || nextTarget.index + 1}天，首日直接安排用餐/入住酒店`);
+      } else {
+        warnings.push(`航班较晚抵达，以下地点可能赶不上营业：${deferred.map((x) => `「${x.name}」`).join('、')}`);
+        // 最后一天没有次日可挪，保留在原地并仅提示
+        day.locations.splice(arrHubIdx + 1, 0, ...deferred);
+      }
+    }
+  }
+
+  // ---------- 逐日计算单调递增时刻链 ----------
   let prevDayHotel = null;
   let tripChained = false;
   for (const day of trip.days) {
     if (!Array.isArray(day.locations)) continue;
-    // scope=trip：跨天衔接（P1-13）—— 若已有次晨 dayStart 酒店镜像节点则同步酒店信息（换酒店跨天联动）；否则保持旧衔接兼容
+    // scope=trip：跨天衔接（P1-13）—— 若已有次晨 dayStart 酒店镜像节点则同步酒店信息；否则保持旧衔接兼容
     if (scope === 'trip' && prevDayHotel && day.locations.length) {
       const first = day.locations[0];
       if (first.type === 'hotel' && first.boundaryRole === 'dayStart') {
@@ -914,155 +1124,249 @@ export async function recalcTrip(input, { travelFn = null } = {}) {
       } else {
         const firstIsHub = first.type === 'transport' && (first._intercity || first.transport?.scope === 'intercity');
         if (!firstIsHub && first.type !== 'hotel' && [prevDayHotel.longitude, prevDayHotel.latitude, first.longitude, first.latitude].every(Number.isFinite)) {
-          const t = await doTravel(prevDayHotel, first);
+          const { reqMode, pinnedType } = resolveEdgeMode(first);
+          const t = await doTravel(prevDayHotel, first, reqMode, 540);
           if (t) {
             first.transportMinutes = t.minutes;
-            first.transportMode = mode;
-            first.transport = buildEdgeTransport(t, 540, 540 + t.minutes, first.transport);
+            first.transportMode = pinnedType || t.subMode || reqMode;
+            first.transport = buildEdgeTransport(t, 540, 540 + t.minutes, first.transport, pinnedType);
             first.arrivalTime = fmt(540 + t.minutes);
             tripChained = true;
           }
         }
       }
     }
-    const locs = day.locations;
-    const isFixedIntercity = (l) =>
-      l?.type === 'transport' &&
-      l.transport?.scope === 'intercity' &&
-      l.transport?.isFixed === true &&
-      toMin(l.transport?.departureTime) !== null &&
-      toMin(l.transport?.arrivalTime) !== null;
 
-    let prev = null;
-    for (let idx = 0; idx < locs.length; idx++) {
-      const loc = locs[idx];
+    const computeDayPass = async (locs) => {
+      const passWarnings = [];
+      let prev = null;
+      let runningLeaveMin = null; // 单调递增分钟游标，彻底避免 % 1440 绕回造成凌晨 3 点倒流！
 
-      // 跨城出发枢纽（通过下一节点是否为已锁定跨城班次识别，兼容客户端不回传 _intercity）
-      if (loc.type === 'transport' && idx + 1 < locs.length && isFixedIntercity(locs[idx + 1])) {
-        const arrHub = locs[idx + 1];
-        const depMin = toMin(arrHub.transport.departureTime);
-        const veh = arrHub.transport.type;
-        const defaultPrep = veh === 'flight' ? 120 : 60;
-        const minPrep = veh === 'flight' ? 45 : 20;
-        const segToHub = prev ? await doTravel(prev, loc) : null;
-        const isDayStartZero =
-          idx === 1 &&
-          prev &&
-          (prev.boundaryRole === 'dayStart' || prev.type === 'home') &&
-          (parseInt(prev.stayMinutes, 10) || 0) === 0;
+      for (let idx = 0; idx < locs.length; idx++) {
+        const loc = locs[idx];
 
-        if (isDayStartZero) {
-          // Case A：出发前一站是零停留的家/酒店镜像起点 → 以起飞/发车时刻倒推起点出发时间
-          const hubStay = Math.max(minPrep, parseInt(loc.stayMinutes, 10) || defaultPrep);
-          if (segToHub) {
-            const travelMin = segToHub.minutes;
-            const rawStart = depMin - hubStay - travelMin;
-            const minFloor = depMin - travelMin < 240 ? Math.max(0, depMin - travelMin) : 240;
-            const startMin = Math.max(minFloor, rawStart);
-            prev.arrivalTime = fmt(startMin);
-            prev.leaveTime = fmt(startMin);
-            prev.stayMinutes = 0;
-            const actualHubArr = startMin + travelMin;
-            loc.transportMinutes = travelMin;
-            loc.transportMode = mode;
-            loc.transport = buildEdgeTransport(segToHub, startMin, actualHubArr, loc.transport);
-            loc.arrivalTime = fmt(actualHubArr);
-            loc.leaveTime = fmt(depMin);
-            const remain = Math.max(0, depMin - actualHubArr);
-            loc.stayMinutes = remain;
-            if (remain < minPrep) {
-              warnings.push(`「${loc.name}」候乘仅剩 ${remain} 分钟，建议提前出发或改选更晚班次`);
+        // 跨城出发枢纽（通过下一节点是否为已锁定跨城班次识别）
+        if (loc.type === 'transport' && idx + 1 < locs.length && isFixedIntercity(locs[idx + 1])) {
+          const arrHub = locs[idx + 1];
+          const depMin = toMin(arrHub.transport.departureTime);
+          const veh = arrHub.transport.type;
+          const defaultPrep = veh === 'flight' ? 120 : 60;
+          const minPrep = veh === 'flight' ? 45 : 20;
+          const { reqMode, pinnedType } = resolveEdgeMode(loc);
+          const segToHub = prev ? await doTravel(prev, loc, reqMode, runningLeaveMin) : null;
+          const isDayStartZero =
+            idx === 1 &&
+            prev &&
+            (prev.boundaryRole === 'dayStart' || prev.type === 'home') &&
+            (parseInt(prev.stayMinutes, 10) || 0) === 0;
+
+          if (isDayStartZero) {
+            // Case A：出发前一站是零停留的家/酒店镜像起点 → 以起飞/发车时刻倒推起点出发时间
+            const hubStay = Math.max(minPrep, parseInt(loc.stayMinutes, 10) || defaultPrep);
+            if (segToHub) {
+              const travelMin = segToHub.minutes;
+              const rawStart = depMin - hubStay - travelMin;
+              const minFloor = depMin - travelMin < 240 ? Math.max(0, depMin - travelMin) : 240;
+              const startMin = Math.max(minFloor, rawStart);
+              prev.arrivalTime = fmt(startMin);
+              prev.leaveTime = fmt(startMin);
+              prev.stayMinutes = 0;
+              const actualHubArr = startMin + travelMin;
+              loc.transportMinutes = travelMin;
+              loc.transportMode = pinnedType || segToHub.subMode || reqMode;
+              loc.transport = buildEdgeTransport(segToHub, startMin, actualHubArr, loc.transport, pinnedType);
+              loc.arrivalTime = fmt(actualHubArr);
+              loc.leaveTime = fmt(depMin);
+              const remain = Math.max(0, depMin - actualHubArr);
+              loc.stayMinutes = remain;
+              if (remain < minPrep) {
+                passWarnings.push(`「${loc.name}」候乘仅剩 ${remain} 分钟，建议提前出发或改选更晚班次`);
+              }
+            } else {
+              loc.leaveTime = fmt(depMin);
+              loc.arrivalTime = fmt(Math.max(0, depMin - hubStay));
+              loc.stayMinutes = hubStay;
+              passWarnings.push(`「${loc.name}」缺少坐标，未能重算与前一站的交通时间`);
+            }
+          } else if (prev) {
+            // Case B：前一站是已游玩站点 → 正推到达枢纽时刻，枢纽吸收候乘弹性并提示赶车风险
+            const prevLeave = runningLeaveMin ?? toMin(prev.leaveTime);
+            if (segToHub && prevLeave !== null) {
+              const travelMin = segToHub.minutes;
+              const actualHubArr = prevLeave + travelMin;
+              loc.transportMinutes = travelMin;
+              loc.transportMode = pinnedType || segToHub.subMode || reqMode;
+              loc.transport = buildEdgeTransport(segToHub, prevLeave, actualHubArr, loc.transport, pinnedType);
+              loc.arrivalTime = fmt(actualHubArr);
+              loc.leaveTime = fmt(depMin);
+              loc.stayMinutes = Math.max(0, depMin - actualHubArr);
+              if (actualHubArr > depMin) {
+                passWarnings.push(`按当前节奏预计 ${fmt(actualHubArr)} 才到「${loc.name}」，晚于班次出发 ${fmt(depMin)}，建议压缩前站停留或改选更晚班次`);
+              } else if (depMin - actualHubArr < minPrep) {
+                passWarnings.push(`到达「${loc.name}」后仅剩 ${depMin - actualHubArr} 分钟候乘，建议压缩前站停留`);
+              }
+            } else {
+              loc.leaveTime = fmt(depMin);
+              if (!segToHub) passWarnings.push(`「${loc.name}」缺少坐标，未能重算与前一站的交通时间`);
             }
           } else {
+            // Case C：枢纽位于当天首站（无前驱节点）
+            const hubStay = Math.max(minPrep, parseInt(loc.stayMinutes, 10) || defaultPrep);
             loc.leaveTime = fmt(depMin);
             loc.arrivalTime = fmt(Math.max(0, depMin - hubStay));
             loc.stayMinutes = hubStay;
-            warnings.push(`「${loc.name}」缺少坐标，未能重算与前一站的交通时间`);
           }
-        } else if (prev) {
-          // Case B：前一站是已游玩站点 → 正推到达枢纽时刻，枢纽吸收候乘弹性并提示赶车风险
-          const prevLeave = toMin(prev.leaveTime);
-          if (segToHub && prevLeave !== null) {
-            const travelMin = segToHub.minutes;
-            const actualHubArr = prevLeave + travelMin;
-            loc.transportMinutes = travelMin;
-            loc.transportMode = mode;
-            loc.transport = buildEdgeTransport(segToHub, prevLeave, actualHubArr, loc.transport);
-            loc.arrivalTime = fmt(actualHubArr);
-            loc.leaveTime = fmt(depMin);
-            loc.stayMinutes = Math.max(0, depMin - actualHubArr);
-            if (actualHubArr > depMin) {
-              warnings.push(`按当前节奏预计 ${fmt(actualHubArr)} 才到「${loc.name}」，晚于班次出发 ${fmt(depMin)}，建议压缩前站停留或改选更晚班次`);
-            } else if (depMin - actualHubArr < minPrep) {
-              warnings.push(`到达「${loc.name}」后仅剩 ${depMin - actualHubArr} 分钟候乘，建议压缩前站停留`);
+          prev = loc;
+          runningLeaveMin = depMin;
+          continue;
+        }
+
+        // 跨城到达枢纽块不动（若用户已锁定真实班次 arrivalTime，以它作为后续顺推新锚点并更新直线距离）
+        if (loc.type === 'transport' && (loc._intercity || loc.transport?.scope === 'intercity')) {
+          if (loc.transport?.isFixed === true && loc.transport?.arrivalTime) {
+            const stay = Math.max(15, parseInt(loc.stayMinutes, 10) || 45);
+            const arrMin = toMin(loc.transport.arrivalTime);
+            loc.arrivalTime = loc.transport.arrivalTime;
+            if (arrMin != null) {
+              const prevDep = toMin(loc.transport.departureTime);
+              const absArr = (runningLeaveMin != null && arrMin < runningLeaveMin)
+                ? arrMin + 1440
+                : (prevDep != null && arrMin < prevDep ? arrMin + 1440 : arrMin);
+              loc.leaveTime = fmt(absArr + stay);
+              runningLeaveMin = absArr + stay;
+            }
+            loc.stayMinutes = stay;
+            if (
+              prev &&
+              [prev.latitude, prev.longitude, loc.latitude, loc.longitude].every(Number.isFinite)
+            ) {
+              loc.transport.distance = Math.round(
+                haversineKm(
+                  { lat: prev.latitude, lng: prev.longitude },
+                  { lat: loc.latitude, lng: loc.longitude },
+                ) * 1000,
+              );
             }
           } else {
-            loc.leaveTime = fmt(depMin);
-            if (!segToHub) warnings.push(`「${loc.name}」缺少坐标，未能重算与前一站的交通时间`);
+            const lv = toMin(loc.leaveTime);
+            if (lv != null) runningLeaveMin = (runningLeaveMin != null && lv < runningLeaveMin) ? lv + 1440 : lv;
           }
-        } else {
-          // Case C：枢纽位于当天首站（无前驱节点）
-          const hubStay = Math.max(minPrep, parseInt(loc.stayMinutes, 10) || defaultPrep);
-          loc.leaveTime = fmt(depMin);
-          loc.arrivalTime = fmt(Math.max(0, depMin - hubStay));
-          loc.stayMinutes = hubStay;
+          prev = loc;
+          continue;
         }
-        prev = loc;
-        continue;
-      }
 
-      // 跨城到达枢纽块不动（若用户已锁定真实班次 arrivalTime，以它作为后续顺推新锚点并更新直线距离）
-      if (loc.type === 'transport' && (loc._intercity || loc.transport?.scope === 'intercity')) {
-        if (loc.transport?.isFixed === true && loc.transport?.arrivalTime) {
-          const stay = Math.max(15, parseInt(loc.stayMinutes, 10) || 45);
-          loc.arrivalTime = loc.transport.arrivalTime;
-          loc.leaveTime = fmt(toMin(loc.arrivalTime) + stay);
-          loc.stayMinutes = stay;
-          if (
-            prev &&
-            [prev.latitude, prev.longitude, loc.latitude, loc.longitude].every(Number.isFinite)
-          ) {
-            loc.transport.distance = Math.round(
-              haversineKm(
-                { lat: prev.latitude, lng: prev.longitude },
-                { lat: loc.latitude, lng: loc.longitude },
-              ) * 1000,
-            );
+        const isBoundaryZero = loc.boundaryRole === 'dayStart' || loc.boundaryRole === 'tripEnd' || loc.type === 'home';
+        const stay = isBoundaryZero
+          ? Math.max(0, parseInt(loc.stayMinutes, 10) || 0)
+          : Math.max(15, parseInt(loc.stayMinutes, 10) || 90);
+        loc.stayMinutes = stay;
+
+        const { reqMode, pinnedType } = resolveEdgeMode(loc);
+        let segResult = null;
+        if (prev) {
+          segResult = await doTravel(prev, loc, reqMode, runningLeaveMin);
+          if (segResult) {
+            loc.transportMinutes = segResult.minutes;
+            loc.transportMode = pinnedType || segResult.subMode || reqMode;
+          } else {
+            passWarnings.push(`「${loc.name}」缺少坐标，未能重算与前一站的交通时间`);
           }
         }
-        prev = loc;
-        continue;
-      }
-      const isBoundaryZero = loc.boundaryRole === 'dayStart' || loc.boundaryRole === 'tripEnd' || loc.type === 'home';
-      const stay = isBoundaryZero
-        ? Math.max(0, parseInt(loc.stayMinutes, 10) || 0)
-        : Math.max(15, parseInt(loc.stayMinutes, 10) || 90);
-      loc.stayMinutes = stay;
-      let segResult = null;
-      if (prev) {
-        segResult = await doTravel(prev, loc);
+        const depMin = prev ? (runningLeaveMin ?? toMin(prev.leaveTime)) : null;
+        const arrival = prev && loc.transportMinutes != null
+          ? depMin + loc.transportMinutes
+          : (toMin(loc.arrivalTime) || 540);
         if (segResult) {
-          loc.transportMinutes = segResult.minutes;
-          loc.transportMode = mode; // 以用户出行为准
-        } else {
-          warnings.push(`「${loc.name}」缺少坐标，未能重算与前一站的交通时间`);
+          loc.transport = buildEdgeTransport(segResult, depMin, arrival, loc.transport, pinnedType);
+        }
+        loc.arrivalTime = fmt(arrival);
+        loc.leaveTime = fmt(arrival + stay);
+        runningLeaveMin = arrival + stay;
+
+        const closeMin = toMin(loc.closeTime);
+        if (!isBoundaryZero && closeMin !== null && (arrival % 1440) + stay > closeMin && arrival < 1440) {
+          passWarnings.push(`「${loc.name}」${loc.closeTime}打烊，当前排法停留不足（${loc.arrivalTime}到达），建议调换顺序或压缩前站`);
+        }
+        prev = loc;
+      }
+      return passWarnings;
+    };
+
+    let dayWarnings = await computeDayPass(day.locations);
+
+    // ---------- 预处理 B：早班返程防误机自适应压缩（消除 airport.arrivalTime > airport.leaveTime 倒挂） ----------
+    // 注意：仅在严重误机 (actualHubArr > depMin - 15) 时自动压缩/精简前置行程；
+    // 15–44 分钟紧迫换乘仍保留原有告警（兼容 multicity.mjs tightTrip 回归用例）。
+    let retHubIdx = day.locations.findIndex((l, i) => l.type === 'transport' && i + 1 < day.locations.length && isFixedIntercity(day.locations[i + 1]));
+    if (retHubIdx >= 2) {
+      const depHub = day.locations[retHubIdx];
+      const retArr = day.locations[retHubIdx + 1];
+      const depMin = toMin(retArr.transport.departureTime);
+      const hubArrMin = toMin(depHub.arrivalTime);
+      const veh = retArr.transport.type;
+      const targetPrep = veh === 'flight' ? 90 : 45;
+      const needAdjust = depMin != null && hubArrMin != null && (
+        hubArrMin > depMin - 15 || (depHub.leaveTime === fmt(depMin) && hubArrMin > depMin)
+      );
+      if (needAdjust) {
+        let changed = false;
+        let deficit = hubArrMin - (depMin - targetPrep);
+        // 1. 先尝试将当日首站出发提前至最早 07:00
+        const firstLoc = day.locations[0];
+        const curStart = toMin(firstLoc.arrivalTime);
+        if (deficit > 0 && curStart != null && curStart > 420) {
+          const shift = Math.min(deficit, curStart - 420);
+          firstLoc.arrivalTime = fmt(curStart - shift);
+          if (firstLoc.boundaryRole === 'dayStart' || firstLoc.type === 'home') {
+            firstLoc.leaveTime = firstLoc.arrivalTime;
+          }
+          deficit -= shift;
+          changed = true;
+        }
+        // 2. 仍不足则从后往前压缩前置停留时长（最低压到 45 分钟）
+        for (let k = retHubIdx - 1; k >= 0 && deficit > 0; k--) {
+          const p = day.locations[k];
+          if (p.boundaryRole === 'dayStart' || p.type === 'home' || p.type === 'hotel') continue;
+          const curStay = parseInt(p.stayMinutes, 10) || 60;
+          if (curStay > 45) {
+            const cut = Math.min(deficit, curStay - 45);
+            p.stayMinutes = curStay - cut;
+            deficit -= cut;
+            changed = true;
+          }
+        }
+        // 3. 仍严重不足则精简返程日前置景点（保护 dayStart / home / 酒店）
+        const removedNames = [];
+        while (deficit > 0) {
+          let rmIdx = -1;
+          for (let k = retHubIdx - 1; k >= 0; k--) {
+            const p = day.locations[k];
+            if (p.boundaryRole === 'dayStart' || p.type === 'home' || p.type === 'hotel') continue;
+            rmIdx = k;
+            break;
+          }
+          if (rmIdx < 0) break;
+          const [rm] = day.locations.splice(rmIdx, 1);
+          removedNames.push(`「${rm.name}」`);
+          deficit -= (parseInt(rm.stayMinutes, 10) || 60) + (parseInt(rm.transportMinutes, 10) || 20);
+          changed = true;
+          const newRetIdx = day.locations.findIndex((l, i) => l.type === 'transport' && i + 1 < day.locations.length && isFixedIntercity(day.locations[i + 1]));
+          if (newRetIdx < 1) break;
+          retHubIdx = newRetIdx;
+        }
+        if (changed) {
+          dayWarnings = await computeDayPass(day.locations);
+          if (removedNames.length) {
+            dayWarnings.unshift(`返程班次较早，已精简返程日前置行程${removedNames.join('、')}以确保准时抵达${depHub.name}`);
+          } else {
+            dayWarnings.unshift(`返程班次较早，已自动提前出发并压缩停留以确保准时抵达${depHub.name}`);
+          }
         }
       }
-      const depMin = prev ? toMin(prev.leaveTime) : null;
-      const arrival = prev && loc.transportMinutes != null
-        ? depMin + loc.transportMinutes
-        : (toMin(loc.arrivalTime) || 540); // 首站无有效时间（含 '00:00' 占位）默认 9:00
-      if (segResult) {
-        loc.transport = buildEdgeTransport(segResult, depMin, arrival, loc.transport);
-      }
-      loc.arrivalTime = fmt(arrival);
-      loc.leaveTime = fmt(arrival + stay);
-      const closeMin = toMin(loc.closeTime);
-      if (!isBoundaryZero && closeMin !== null && arrival + stay > closeMin) {
-        warnings.push(`「${loc.name}」${loc.closeTime}打烊，当前排法停留不足（${loc.arrivalTime}到达），建议调换顺序或压缩前站`);
-      }
-      prev = loc;
     }
+
+    warnings.push(...dayWarnings);
+
     // 记录当晚入住酒店（排除次晨 dayStart 镜像），供次晨跨天衔接
     for (let i = day.locations.length - 1; i >= 0; i--) {
       const l = day.locations[i];
@@ -1124,10 +1428,10 @@ export async function lookupPrice({ city, name, kind = 'hotel' }) {
 
 // ---------- 路由注册 ----------
 export function registerMultiCityRoutes(app) {
-  // M2：corridor / recalc 各挂一个独立限流器（5 次/分/IP）。
-  // 每次 makeRateLimit 调用返回独立桶，互不影响（util.js 已按限流器实例隔离计数）。
-  const corridorLimit = makeRateLimit(MULTICITY_RATE);
-  const recalcLimit = makeRateLimit(MULTICITY_RATE);
+  // M2：corridor / recalc / edge-route 各挂独立限流器（按操作成本分档）
+  const corridorLimit = makeRateLimit(CORRIDOR_RATE);
+  const recalcLimit = makeRateLimit(RECALC_RATE);
+  const edgeRouteLimit = makeRateLimit(EDGE_ROUTE_RATE);
 
   app.post('/api/planner/corridor', corridorLimit, async (req, res, next) => {
     try {
@@ -1138,6 +1442,12 @@ export function registerMultiCityRoutes(app) {
   app.post('/api/planner/recalc', recalcLimit, async (req, res, next) => {
     try {
       const result = await recalcTrip(req.body || {});
+      res.json(result);
+    } catch (e) { next(e); }
+  });
+  app.post('/api/planner/edge-route', edgeRouteLimit, async (req, res, next) => {
+    try {
+      const result = await computeEdgeRoute(req.body || {});
       res.json(result);
     } catch (e) { next(e); }
   });

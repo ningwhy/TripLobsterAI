@@ -54,7 +54,14 @@ class TripProvider extends ChangeNotifier {
   Future<void> updateTrip(Trip trip) async {
     trip.updatedAt = DateTime.now();
     await _storage.saveTrip(trip);
-    _trips = await _storage.getTrips();
+    final idx = _trips.indexWhere((t) => t.id == trip.id);
+    if (idx >= 0) {
+      final next = List<Trip>.from(_trips);
+      next[idx] = trip;
+      _trips = next;
+    } else {
+      _trips = await _storage.getTrips();
+    }
     if (_currentTrip?.id == trip.id) {
       _currentTrip = trip;
     }
