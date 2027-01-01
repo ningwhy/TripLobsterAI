@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../design_craft/craft_motion_primitives.dart';
 import '../design_craft/craft_sfx.dart';
 import '../design_craft/craft_tokens.dart';
 import '../models/trip_models.dart';
@@ -13,6 +14,7 @@ import '../utils/itinerary_spring_engine.dart';
 import '../utils/ota_deeplink.dart';
 import '../utils/scenic_zone_grouper.dart';
 import '../utils/element_timeline_engine.dart';
+import '../widgets/common/octopus_bottom_sheet.dart';
 import '../widgets/timeline/location_element_sheet.dart';
 import '../widgets/timeline/transport_edge_sheet.dart';
 import 'local_guide_page.dart';
@@ -44,6 +46,7 @@ class ZonePlayPlanPage extends StatefulWidget {
 class _ZonePlayPlanPageState extends State<ZonePlayPlanPage> {
   bool _scheduleMutated = false;
   bool _recalculating = false;
+  String? _dissolvingLocationId;
 
   TripDay get _day => widget.trip.days[widget.dayIndex];
 
@@ -196,18 +199,15 @@ class _ZonePlayPlanPageState extends State<ZonePlayPlanPage> {
       return;
     }
     if (!mounted) return;
-    final go = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(OtaDeepLink.confirmTitle(purpose)),
-        content: Text(OtaDeepLink.confirmText(loc, purpose)),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
-          TextButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('继续')),
-        ],
-      ),
+    final go = await OctopusBottomSheet.showConfirm(
+      context,
+      title: OtaDeepLink.confirmTitle(purpose),
+      message: OtaDeepLink.confirmText(loc, purpose),
+      confirmLabel: '继续跳转',
+      cancelLabel: '取消',
+      icon: Icons.open_in_new_rounded,
     );
-    if (go == true) await _openExternal(url);
+    if (go) await _openExternal(url);
   }
 
   Future<void> _replaceSpotInZone(Location loc) async {
@@ -345,38 +345,80 @@ class _ZonePlayPlanPageState extends State<ZonePlayPlanPage> {
     );
   }
 
-  Future<void> _manualRemove(Location loc) async {
+  Future<void> _commitRemoveSpot(Location loc) async {
     final provider = context.read<TripProvider>();
-    final nextLocs = _day.locations.where((l) => l.id != loc.id).toList();
-    widget.trip.days[widget.dayIndex] = TripDay(
+    final curList = List<Location>.from(_day.locations);
+    final removedIdx = curList.indexWhere((l) => l.id == loc.id);
+    if (removedIdx < 0) {
+      if (mounted) setState(() => _dissolvingLocationId = null);
+      return;
+    }
+    curList.removeAt(removedIdx);
+    final updatedDay = TripDay(
       id: _day.id,
       date: _day.date,
       dayNumber: _day.dayNumber,
-      locations: nextLocs,
+      locations: curList,
     );
+    if (curList.isNotEmpty) {
+      ItinerarySpringEngine.cascadeFromIndex(
+        updatedDay,
+        (removedIdx - 1).clamp(0, curList.length - 1),
+      );
+    }
+    widget.trip.days[widget.dayIndex] = updatedDay;
     await provider.updateTrip(widget.trip);
+    CraftHaptics.destructive();
+    CraftSfx.play(CraftSoundCue.dissolve);
     if (!mounted) return;
-    setState(() => _scheduleMutated = true);
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('已移除「${loc.name}」')));
+    setState(() {
+      _dissolvingLocationId = null;
+      _scheduleMutated = true;
+    });
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('已移除「${loc.name}」'),
+        action: SnackBarAction(
+          label: '撤销',
+          onPressed: () async {
+            final restoreList = List<Location>.from(_day.locations);
+            final insertAt = removedIdx.clamp(0, restoreList.length);
+            restoreList.insert(insertAt, loc);
+            final restoredDay = TripDay(
+              id: _day.id,
+              date: _day.date,
+              dayNumber: _day.dayNumber,
+              locations: restoreList,
+            );
+            ItinerarySpringEngine.cascadeFromIndex(restoredDay, insertAt);
+            widget.trip.days[widget.dayIndex] = restoredDay;
+            await provider.updateTrip(widget.trip);
+            if (mounted) {
+              setState(() => _scheduleMutated = true);
+            }
+          },
+        ),
+      ),
+    );
   }
 
   Future<void> _removeSpot(Location loc) async {
     if (loc.fixed) {
-      final ok = await showDialog<bool>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          title: const Text('移除必去点？'),
-          content: Text('「${loc.name}」被标记为必去点，确定仍要移除吗？'),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
-            TextButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('确定移除')),
-          ],
-        ),
+      CraftSfx.play(CraftSoundCue.warning);
+      final ok = await OctopusBottomSheet.showConfirm(
+        context,
+        title: '移除必去点？',
+        message: '「${loc.name}」被标记为必去点，确定仍要移除吗？',
+        confirmLabel: '确定移除',
+        cancelLabel: '取消',
+        isDestructive: true,
+        icon: Icons.push_pin_rounded,
       );
-      if (ok != true || !mounted) return;
+      if (!ok || !mounted) return;
       loc.fixed = false;
     }
-    await _manualRemove(loc);
+    if (_dissolvingLocationId != null) return;
+    setState(() => _dissolvingLocationId = loc.id);
   }
 
   Future<void> _moveToOtherDay(Location loc) async {
@@ -414,24 +456,16 @@ class _ZonePlayPlanPageState extends State<ZonePlayPlanPage> {
 
   Future<void> _editManualCost(Location loc) async {
     final provider = context.read<TripProvider>();
-    final ctrl = TextEditingController(text: loc.manualCost == null ? '' : '${loc.manualCost}');
-    final raw = await showDialog<String?>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('记录实付总金额（元）'),
-        content: TextField(
-          controller: ctrl,
-          autofocus: true,
-          keyboardType: TextInputType.number,
-          decoration: const InputDecoration(prefixText: '¥ '),
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
-          TextButton(onPressed: () => Navigator.pop(ctx, ctrl.text), child: const Text('确定')),
-        ],
-      ),
+    final raw = await OctopusBottomSheet.showTextInput(
+      context,
+      title: '记录实付总金额（元）',
+      initialValue: loc.manualCost == null ? '' : '${loc.manualCost}',
+      prefixText: '¥ ',
+      hintText: '0',
+      keyboardType: const TextInputType.numberWithOptions(decimal: false, signed: false),
+      confirmLabel: '确定',
+      clearLabel: loc.manualCost != null ? '清除' : null,
     );
-    ctrl.dispose();
     if (raw == null || !mounted) return;
     final t = raw.trim();
     loc.manualCost = t.isEmpty ? null : int.tryParse(t);
@@ -746,7 +780,7 @@ class _ZonePlayPlanPageState extends State<ZonePlayPlanPage> {
         loc.cost!.trim().startsWith('¥') ? '人均 ${loc.cost!.trim()}' : '人均 ¥${loc.cost!.trim()}',
     ].join(' · ');
 
-    return InkWell(
+    final card = InkWell(
       onTap: () => _openSpotSheet(loc),
       borderRadius: BorderRadius.circular(15),
       child: Container(
@@ -820,6 +854,50 @@ class _ZonePlayPlanPageState extends State<ZonePlayPlanPage> {
             const Icon(Icons.chevron_right_rounded, size: 19, color: CraftPalette.inkDim),
           ],
         ),
+      ),
+    );
+    return ParticleDissolve(
+      key: ValueKey('zone_dissolve_${loc.id}'),
+      dissolving: _dissolvingLocationId == loc.id,
+      onDissolved: () => _commitRemoveSpot(loc),
+      child: Dismissible(
+        key: ValueKey('zone_dismiss_${loc.id}'),
+        direction: DismissDirection.endToStart,
+        confirmDismiss: (_) async {
+          if (loc.fixed) {
+            CraftSfx.play(CraftSoundCue.warning);
+            final ok = await OctopusBottomSheet.showConfirm(
+              context,
+              title: '移除必去点？',
+              message: '「${loc.name}」被标记为必去点，确定仍要移除吗？',
+              confirmLabel: '确定移除',
+              cancelLabel: '取消',
+              isDestructive: true,
+              icon: Icons.push_pin_rounded,
+            );
+            if (!ok) return false;
+            loc.fixed = false;
+          }
+          await _commitRemoveSpot(loc);
+          return false;
+        },
+        background: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 18),
+          alignment: Alignment.centerRight,
+          decoration: BoxDecoration(
+            color: CraftPalette.danger,
+            borderRadius: BorderRadius.circular(15),
+          ),
+          child: const Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.delete_outline_rounded, color: Colors.white, size: 19),
+              SizedBox(width: 4),
+              Text('删除', style: TextStyle(color: Colors.white, fontSize: 13.5, fontWeight: FontWeight.w800)),
+            ],
+          ),
+        ),
+        child: card,
       ),
     );
   }

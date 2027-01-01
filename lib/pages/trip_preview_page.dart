@@ -29,6 +29,7 @@ import '../utils/ota_affiliate_center.dart';
 import '../utils/ota_deeplink.dart';
 import '../utils/scenic_zone_grouper.dart';
 import '../providers/trip_provider.dart';
+import '../widgets/common/octopus_bottom_sheet.dart';
 import '../widgets/map/trip_share_poster_sheet.dart';
 import '../widgets/ota/ota_compare_sheet.dart';
 import '../widgets/timeline/day_anchor_table.dart';
@@ -76,8 +77,19 @@ import 'zone_play_plan_page.dart';
 /// 【M9】首屏 0 次 `/api/planner/prices`；【FX-06a】酒店/景点永久 0 次价格请求。
 class TripPreviewPage extends StatefulWidget {
   final Trip trip;
+  final bool enableAutoRecalc;
+  final List<Map<String, dynamic>>? initialSuggestions;
+  final List<String>? initialWarnings;
+  final VoidCallback? onBackToAdjustParams;
 
-  const TripPreviewPage({super.key, required this.trip});
+  const TripPreviewPage({
+    super.key,
+    required this.trip,
+    this.enableAutoRecalc = true,
+    this.initialSuggestions,
+    this.initialWarnings,
+    this.onBackToAdjustParams,
+  });
 
   @override
   State<TripPreviewPage> createState() => _TripPreviewPageState();
@@ -89,11 +101,25 @@ class TripPreviewPage extends StatefulWidget {
 
 enum _PreviewMode { plan, go, memory }
 
-class _TripPreviewPageState extends State<TripPreviewPage> {
+class _DayStopDragPayload {
+  final int dayIndex;
+  final String locationId;
+
+  const _DayStopDragPayload({required this.dayIndex, required this.locationId});
+}
+
+class _TripPreviewPageState extends State<TripPreviewPage> with TickerProviderStateMixin {
   int _activeDayIndex = 0;
   _PreviewMode? _manualModeOverride;
   bool _recalculating = false;
   bool _needsRecalc = false;
+  bool _recalcFailed = false;
+  bool _showSyncedBadge = false;
+  final Set<int> _restoredSuggestionIndices = {};
+  String? _draggingLocationId;
+  String? _hoverTargetLocationId;
+  late final AnimationController _autoRecalcCtrl;
+  late final AnimationController _syncedBadgeCtrl;
   String? _dissolvingLocationId;
   final LocationTrackerSource _locationTracker = const NativeLocationTrackerSource();
   LocationPermissionStatus _locationPermission = LocationPermissionStatus.notDetermined;
@@ -134,6 +160,22 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
     _prices.addListener(_onPricesChanged);
     _weather.addListener(_onWeatherChanged);
     _anchor = DayAnchorTable(dayCount: _days.length);
+    _autoRecalcCtrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 1500),
+    )..addStatusListener((status) {
+        if (status == AnimationStatus.completed && mounted && _needsRecalc && !_recalculating) {
+          _recalcSchedule(silentSuccess: true);
+        }
+      });
+    _syncedBadgeCtrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 2000),
+    )..addStatusListener((status) {
+        if (status == AnimationStatus.completed && mounted) {
+          setState(() => _showSyncedBadge = false);
+        }
+      });
     // 天气并发预取（不阻塞首屏）；若今天处于行程中，自动探测定位权限
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
@@ -148,6 +190,8 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
   @override
   void dispose() {
     _gpsPollTimer?.cancel();
+    _autoRecalcCtrl.dispose();
+    _syncedBadgeCtrl.dispose();
     _prices.removeListener(_onPricesChanged);
     _weather.removeListener(_onWeatherChanged);
     _scrollController.dispose();
@@ -366,8 +410,7 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
             ),
             if (_mode == _PreviewMode.go) _buildLiveModePanel(activeDay, activeTimeline),
             if (_mode == _PreviewMode.memory) _buildMemoryModePanel(activeTimeline),
-            if (_mode == _PreviewMode.plan && !_needsRecalc) _buildPlanBookingBar(),
-            if (_needsRecalc) _buildRecalcPromptBanner(),
+            _buildUnifiedStatusCapsuleBar(),
             if (hasNetworkPriceSource)
               PriceRefreshBar(
                 loading: _prices.isLoading,
@@ -531,68 +574,156 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
             ? () => _recordPointActualTime(day, loc, isArrival: false)
             : null,
         concise: true,
+        showDragHandle: _isDraggableStop(loc),
       );
       final canSwipeDelete = !loc.isBoundaryMirror && !loc.isAutoAdded && loc.type != LocationType.transport;
-      final timelineRowWidget = TimelineRow(
-        // ⛔ 不用 `% 1440` 后再显示：跨午夜时 1470 分钟要显示"次日 00:30"，
-        //    绕回成 00:30 会让用户以为当天凌晨就结束了（CH-04 的意义正在于此）。
-        timeText: _clockText(
-          (isLive || isMemory) && pointView?.actualArrive != null
-              ? pointView!.actualArrive
-              : (isLive && pointView?.effectiveArrive != null
-                  ? pointView!.effectiveArrive
-                  : s.arrival),
+      final canDrag = _isDraggableStop(loc);
+      final isDraggingThis = _draggingLocationId == loc.id;
+      final isHoverTarget = _hoverTargetLocationId == loc.id;
+      final timelineRowWidget = Opacity(
+        opacity: isDraggingThis ? 0.35 : 1.0,
+        child: TimelineRow(
+          // ⛔ 不用 `% 1440` 后再显示：跨午夜时 1470 分钟要显示"次日 00:30"，
+          //    绕回成 00:30 会让用户以为当天凌晨就结束了（CH-04 的意义正在于此）。
+          timeText: _clockText(
+            (isLive || isMemory) && pointView?.actualArrive != null
+                ? pointView!.actualArrive
+                : (isLive && pointView?.effectiveArrive != null
+                    ? pointView!.effectiveArrive
+                    : s.arrival),
+          ),
+          dotColor: TimelineRow.dotColorOf(loc, isTripStart: isTripStartDay && ei == 0),
+          child: isActiveLiveStop
+              ? BorderBeamCard(
+                  borderRadius: 12,
+                  strokeWidth: 1.6,
+                  primaryColor: OctopusColors.primary,
+                  secondaryColor: CraftPalette.beamSecondary,
+                  child: cardWidget,
+                )
+              : cardWidget,
         ),
-        dotColor: TimelineRow.dotColorOf(loc, isTripStart: isTripStartDay && ei == 0),
-        child: isActiveLiveStop
-            ? BorderBeamCard(
-                borderRadius: 12,
-                strokeWidth: 1.6,
-                primaryColor: OctopusColors.primary,
-                secondaryColor: CraftPalette.beamSecondary,
-                child: cardWidget,
-              )
-            : cardWidget,
       );
-      rows.add(
-        ParticleDissolve(
-          key: ValueKey('dissolve_${loc.id}'),
-          dissolving: _dissolvingLocationId == loc.id,
-          onDissolved: () => _commitRemoveLocation(loc),
-          child: canSwipeDelete
-              ? Dismissible(
-                  key: ValueKey('dismiss_${loc.id}'),
-                  direction: DismissDirection.endToStart,
-                  confirmDismiss: (_) async {
-                    if (loc.fixed) {
-                      final ok = await _confirmRemoveFixed(loc);
-                      if (!ok) return false;
-                    }
-                    await _commitRemoveLocation(loc);
-                    return false; // 由 _commitRemoveLocation 驱动受控更新与撤销
-                  },
-                  background: Container(
-                    margin: const EdgeInsets.fromLTRB(56, 0, 12, 0),
-                    padding: const EdgeInsets.symmetric(horizontal: 18),
-                    alignment: Alignment.centerRight,
+      Widget stopRowWidget = ParticleDissolve(
+        key: ValueKey('dissolve_${loc.id}'),
+        dissolving: _dissolvingLocationId == loc.id,
+        onDissolved: () => _commitRemoveLocation(loc),
+        child: canSwipeDelete
+            ? Dismissible(
+                key: ValueKey('dismiss_${loc.id}'),
+                direction: DismissDirection.endToStart,
+                confirmDismiss: (_) async {
+                  if (loc.fixed) {
+                    final ok = await _confirmRemoveFixed(loc);
+                    if (!ok) return false;
+                  }
+                  await _commitRemoveLocation(loc);
+                  return false; // 由 _commitRemoveLocation 驱动受控更新与撤销
+                },
+                background: Container(
+                  margin: const EdgeInsets.fromLTRB(56, 0, 12, 0),
+                  padding: const EdgeInsets.symmetric(horizontal: 18),
+                  alignment: Alignment.centerRight,
+                  decoration: BoxDecoration(
+                    color: CraftPalette.danger,
+                    borderRadius: BorderRadius.circular(16),
+                  ),
+                  child: const Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.delete_outline_rounded, color: Colors.white, size: 19),
+                      SizedBox(width: 4),
+                      Text('删除', style: TextStyle(color: Colors.white, fontSize: 13.5, fontWeight: FontWeight.w800)),
+                    ],
+                  ),
+                ),
+                child: timelineRowWidget,
+              )
+            : timelineRowWidget,
+      );
+      if (canDrag) {
+        final baseStopRow = stopRowWidget;
+        stopRowWidget = DragTarget<_DayStopDragPayload>(
+          onWillAcceptWithDetails: (details) {
+            final d = details.data;
+            final ok = d.dayIndex == index && _canDragBetween(day, d.locationId, loc.id);
+            if (ok && _hoverTargetLocationId != loc.id) {
+              CraftHaptics.selection();
+              setState(() => _hoverTargetLocationId = loc.id);
+            }
+            return ok;
+          },
+          onLeave: (_) {
+            if (_hoverTargetLocationId == loc.id) {
+              setState(() => _hoverTargetLocationId = null);
+            }
+          },
+          onAcceptWithDetails: (details) {
+            setState(() {
+              _hoverTargetLocationId = null;
+              _draggingLocationId = null;
+            });
+            _dragMoveStopWithinDay(index, details.data.locationId, loc.id);
+          },
+          builder: (context, _, __) {
+            final draggable = LongPressDraggable<_DayStopDragPayload>(
+              key: ValueKey('drag_stop_${loc.id}'),
+              data: _DayStopDragPayload(dayIndex: index, locationId: loc.id),
+              delay: const Duration(milliseconds: 340),
+              axis: Axis.vertical,
+              onDragStarted: () {
+                CraftHaptics.medium();
+                setState(() => _draggingLocationId = loc.id);
+              },
+              onDragEnd: (_) {
+                if (mounted) {
+                  setState(() {
+                    _draggingLocationId = null;
+                    _hoverTargetLocationId = null;
+                  });
+                }
+              },
+              onDraggableCanceled: (_, __) {
+                if (mounted) {
+                  setState(() {
+                    _draggingLocationId = null;
+                    _hoverTargetLocationId = null;
+                  });
+                }
+              },
+              feedback: Material(
+                elevation: 10,
+                borderRadius: BorderRadius.circular(16),
+                color: Colors.transparent,
+                child: SizedBox(
+                  width: (MediaQuery.sizeOf(context).width - 80).clamp(220.0, 420.0),
+                  child: Opacity(
+                    opacity: 0.94,
+                    child: cardWidget,
+                  ),
+                ),
+              ),
+              child: baseStopRow,
+            );
+            return Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (isHoverTarget)
+                  Container(
+                    height: 3.5,
+                    margin: const EdgeInsets.fromLTRB(80, 0, 12, 4),
                     decoration: BoxDecoration(
-                      color: CraftPalette.danger,
-                      borderRadius: BorderRadius.circular(16),
-                    ),
-                    child: const Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(Icons.delete_outline_rounded, color: Colors.white, size: 19),
-                        SizedBox(width: 4),
-                        Text('删除', style: TextStyle(color: Colors.white, fontSize: 13.5, fontWeight: FontWeight.w800)),
-                      ],
+                      color: OctopusColors.primary,
+                      borderRadius: BorderRadius.circular(999),
                     ),
                   ),
-                  child: timelineRowWidget,
-                )
-              : timelineRowWidget,
-        ),
-      );
+                draggable,
+              ],
+            );
+          },
+        );
+      }
+      rows.add(stopRowWidget);
       rows.add(const SizedBox(height: 7));
     }
 
@@ -1033,23 +1164,16 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
 
     final nightHotelIdx = locations.lastIndexWhere((l) => l.type == LocationType.hotel && !l.isDayStartAnchor);
     if (result.type == LocationType.hotel && nightHotelIdx >= 0 && i < updatedDays.length - 1) {
-      final replaceNight = await showDialog<bool>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          title: const Text('添加酒店方式', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800)),
-          content: Text('要将第 ${targetDay.dayNumber} 晚住宿替换为「${result.name}」，还是作为普通停留点加入？'),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('作为停留点')),
-            ElevatedButton(
-              onPressed: () => Navigator.pop(ctx, true),
-              style: ElevatedButton.styleFrom(backgroundColor: OctopusColors.primary, foregroundColor: Colors.white),
-              child: const Text('替换当晚酒店'),
-            ),
-          ],
-        ),
+      final replaceNight = await OctopusBottomSheet.showConfirm(
+        context,
+        title: '添加酒店方式',
+        message: '要将第 ${targetDay.dayNumber} 晚住宿替换为「${result.name}」，还是作为普通停留点加入？',
+        confirmLabel: '替换当晚酒店',
+        cancelLabel: '作为停留点',
+        icon: Icons.hotel_rounded,
       );
       if (!mounted) return;
-      if (replaceNight == true) {
+      if (replaceNight) {
         await _switchHotel(locations[nightHotelIdx], {
           'name': result.name,
           'address': result.address,
@@ -1079,38 +1203,29 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
     _persistDays(updatedDays);
     await provider.updateTrip(widget.trip);
     if (!mounted) return;
-    setState(() {
-      _activeDayIndex = i;
-      _needsRecalc = true;
-      _anchor.markDirty();
-    });
+    CraftHaptics.light();
+    setState(() => _activeDayIndex = i);
+    _scheduleAutoRecalc();
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
-        content: Text('已添加「${result.name}」到第 ${targetDay.dayNumber} 天'),
-        action: SnackBarAction(label: '高德重算', onPressed: _recalcSchedule),
+        content: Text('已添加「${result.name}」到第 ${targetDay.dayNumber} 天，即将自动同步时刻'),
       ),
     );
   }
 
   Future<bool> _confirmRemoveFixed(Location loc) async {
     CraftSfx.play(CraftSoundCue.warning);
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('移除必去点？', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800)),
-        content: Text('「${loc.name}」当前被标记为必去点，确定仍要从行程中移除吗？'),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            style: TextButton.styleFrom(foregroundColor: CraftPalette.danger),
-            child: const Text('确定移除'),
-          ),
-        ],
-      ),
+    final ok = await OctopusBottomSheet.showConfirm(
+      context,
+      title: '移除必去点？',
+      message: '「${loc.name}」当前被标记为必去点，确定仍要从行程中移除吗？',
+      confirmLabel: '确定移除',
+      cancelLabel: '取消',
+      isDestructive: true,
+      icon: Icons.push_pin_rounded,
     );
-    if (ok == true) loc.fixed = false;
-    return ok == true;
+    if (ok) loc.fixed = false;
+    return ok;
   }
 
   Future<void> _removeLocation(Location loc) async {
@@ -1171,11 +1286,9 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
     _persistDays(days);
     await provider.updateTrip(widget.trip);
     if (!mounted) return;
-    setState(() {
-      _dissolvingLocationId = null;
-      _needsRecalc = true;
-      _anchor.markDirty();
-    });
+    CraftHaptics.destructive();
+    setState(() => _dissolvingLocationId = null);
+    _scheduleAutoRecalc();
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text('已移除「${loc.name}」'),
@@ -1197,7 +1310,7 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
               restoreDays[removedDayIdx] = restoredDay;
               _persistDays(restoreDays);
               await provider.updateTrip(widget.trip);
-              if (mounted) setState(_anchor.markDirty);
+              if (mounted) _scheduleAutoRecalc();
             }
           },
         ),
@@ -1264,47 +1377,87 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
     _persistDays(curDays);
     await provider.updateTrip(widget.trip);
     if (!mounted) return;
-    setState(() {
-      _needsRecalc = true;
-      _anchor.markDirty();
-    });
+    CraftHaptics.light();
+    _scheduleAutoRecalc();
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
-        content: Text('已更换为「${picked.name}」'),
-        action: SnackBarAction(label: '高德重算', onPressed: _recalcSchedule),
+        content: Text('已更换为「${picked.name}」，即将自动同步时刻'),
       ),
     );
   }
 
   Future<void> _renameLocation(Location loc) async {
     final provider = context.read<TripProvider>();
-    final ctrl = TextEditingController(text: loc.name);
-    final nextName = await showDialog<String>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('修改地点名称', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800)),
-        content: TextField(
-          controller: ctrl,
-          autofocus: true,
-          decoration: const InputDecoration(hintText: '输入新名称', border: OutlineInputBorder()),
-          onSubmitted: (v) => Navigator.pop(ctx, v),
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
-          ElevatedButton(
-            onPressed: () => Navigator.pop(ctx, ctrl.text),
-            style: ElevatedButton.styleFrom(backgroundColor: OctopusColors.primary, foregroundColor: Colors.white),
-            child: const Text('保存'),
-          ),
-        ],
-      ),
+    final nextName = await OctopusBottomSheet.showTextInput(
+      context,
+      title: '修改地点名称',
+      initialValue: loc.name,
+      hintText: '输入新名称',
+      confirmLabel: '保存',
     );
-    ctrl.dispose();
     if (nextName == null || nextName.trim().isEmpty || !mounted) return;
     loc.name = nextName.trim();
     _persistDays(_days);
     await provider.updateTrip(widget.trip);
     if (mounted) setState(_anchor.markDirty);
+  }
+
+  bool _isDraggableStop(Location loc) =>
+      !loc.isBoundaryMirror &&
+      loc.type != LocationType.home &&
+      loc.type != LocationType.transport &&
+      !(loc.type == LocationType.hotel && !loc.isDayStartAnchor);
+
+  bool _canDragBetween(TripDay day, String fromId, String toId) {
+    if (fromId == toId) return false;
+    final fromIdx = day.locations.indexWhere((l) => l.id == fromId);
+    final toIdx = day.locations.indexWhere((l) => l.id == toId);
+    if (fromIdx < 0 || toIdx < 0) return false;
+    if (!_isDraggableStop(day.locations[fromIdx]) || !_isDraggableStop(day.locations[toIdx])) {
+      return false;
+    }
+    final lo = math.min(fromIdx, toIdx);
+    final hi = math.max(fromIdx, toIdx);
+    for (var k = lo; k <= hi; k++) {
+      if (day.locations[k].type == LocationType.transport) return false;
+    }
+    return true;
+  }
+
+  Future<void> _dragMoveStopWithinDay(int dayIndex, String draggedId, String targetId) async {
+    final days = _days;
+    if (dayIndex < 0 || dayIndex >= days.length) return;
+    final day = days[dayIndex];
+    if (!_canDragBetween(day, draggedId, targetId)) return;
+    final list = List<Location>.from(day.locations);
+    final fromIdx = list.indexWhere((l) => l.id == draggedId);
+    final toIdx = list.indexWhere((l) => l.id == targetId);
+    if (fromIdx < 0 || toIdx < 0 || fromIdx == toIdx) return;
+
+    final moved = list.removeAt(fromIdx);
+    list.insert(toIdx, moved);
+    final lo = math.min(fromIdx, toIdx);
+    final hi = math.max(fromIdx, toIdx);
+    for (var k = lo; k <= math.min(hi + 1, list.length - 1); k++) {
+      if (k > 0 && list[k].transport?.scope != TransportScope.intercity) {
+        list[k].transport = _makeEstimatedIntraEdge(list[k - 1], list[k]);
+        list[k].transportMinutes = list[k].transport?.durationMinutes;
+      }
+    }
+    final updatedDay = TripDay(
+      id: day.id,
+      date: day.date,
+      dayNumber: day.dayNumber,
+      locations: list,
+    );
+    _cascadeLocalDayTimings(updatedDay, fromIndex: lo);
+    days[dayIndex] = updatedDay;
+    _persistDays(days);
+    await context.read<TripProvider>().updateTrip(widget.trip);
+    if (!mounted) return;
+    CraftHaptics.light();
+    CraftSfx.play(CraftSoundCue.pop);
+    _scheduleAutoRecalc();
   }
 
   Future<void> _reorderWithinDay(Location loc, int delta) async {
@@ -1335,10 +1488,8 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
       _persistDays(days);
       await context.read<TripProvider>().updateTrip(widget.trip);
       if (!mounted) return;
-      setState(() {
-        _needsRecalc = true;
-        _anchor.markDirty();
-      });
+      CraftHaptics.light();
+      _scheduleAutoRecalc();
       return;
     }
   }
@@ -1407,14 +1558,17 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
     final provider = context.read<TripProvider>();
     final messenger = ScaffoldMessenger.of(context);
 
-    final controller = TextEditingController(
-      text: loc.manualCost == null ? '' : '${loc.manualCost}',
+    final raw = await OctopusBottomSheet.showTextInput(
+      context,
+      title: PreviewStrings.manualCostDialogTitle,
+      subtitle: PreviewStrings.manualCostDialogHint,
+      initialValue: loc.manualCost == null ? '' : '${loc.manualCost}',
+      prefixText: '¥ ',
+      hintText: '0',
+      keyboardType: const TextInputType.numberWithOptions(decimal: false, signed: false),
+      confirmLabel: '确定',
+      clearLabel: loc.manualCost != null ? PreviewStrings.manualCostClear : null,
     );
-    final raw = await showDialog<String?>(
-      context: context,
-      builder: (ctx) => _manualCostDialog(ctx, controller, loc.manualCost),
-    );
-    controller.dispose();
     if (!mounted) return;
     if (raw == null) return; // 取消 / 点遮罩关闭 → 什么都不做
 
@@ -1452,57 +1606,6 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
     );
   }
 
-  Widget _manualCostDialog(
-    BuildContext ctx,
-    TextEditingController controller,
-    int? initial,
-  ) {
-    return AlertDialog(
-      title: const Text(
-        PreviewStrings.manualCostDialogTitle,
-        style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: PreviewColors.ink),
-      ),
-      content: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const Text(
-            PreviewStrings.manualCostDialogHint,
-            style: TextStyle(fontSize: 12, color: PreviewColors.sub),
-          ),
-          const SizedBox(height: 10),
-          TextField(
-            controller: controller,
-            autofocus: true,
-            keyboardType: const TextInputType.numberWithOptions(decimal: false, signed: false),
-            decoration: const InputDecoration(
-              prefixText: '¥ ',
-              hintText: '0',
-              isDense: true,
-            ),
-            onSubmitted: (v) => Navigator.pop(ctx, v),
-          ),
-        ],
-      ),
-      actions: [
-        // 已填过才给"清除"：没填过时该按钮毫无意义，且会让人以为有东西可清
-        if (initial != null)
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, ''),
-            child: const Text(PreviewStrings.manualCostClear),
-          ),
-        TextButton(
-          onPressed: () => Navigator.pop(ctx),
-          child: const Text('取消'),
-        ),
-        TextButton(
-          onPressed: () => Navigator.pop(ctx, controller.text),
-          child: const Text('确定'),
-        ),
-      ],
-    );
-  }
-
   void _openSpringSheet(int dayIndex) {
     final days = _days;
     if (dayIndex < 0 || dayIndex >= days.length) return;
@@ -1518,12 +1621,7 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
         activeDayIndex: dayIndex,
         onApplied: () {
           provider.updateTrip(widget.trip);
-          if (mounted) {
-            setState(() {
-              _needsRecalc = true;
-              _anchor.markDirty();
-            });
-          }
+          if (mounted) _scheduleAutoRecalc();
         },
       ),
     );
@@ -1588,10 +1686,8 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
                       _persistDays(days);
                       await context.read<TripProvider>().updateTrip(widget.trip);
                       if (mounted) {
-                        setState(() {
-                          _needsRecalc = true;
-                          _anchor.markDirty();
-                        });
+                        CraftHaptics.selection();
+                        _scheduleAutoRecalc();
                       }
                     },
                     selectedColor: PreviewColors.priceGreenBg,
@@ -1649,16 +1745,13 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
     _persistDays(days);
     await context.read<TripProvider>().updateTrip(widget.trip);
     if (!mounted) return;
-    setState(() {
-      _needsRecalc = true;
-      _anchor.markDirty();
-    });
+    CraftHaptics.light();
+    _scheduleAutoRecalc();
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(
-          syncedNextDay ? '已切换酒店并同步次日出发起点，可一键重算路线' : '已切换酒店，可一键重算次日出发交通时长',
+          syncedNextDay ? '已切换酒店并同步次日出发起点，即将自动重算' : '已切换酒店，即将自动重算次日交通',
         ),
-        action: SnackBarAction(label: '立即重算', onPressed: _recalcSchedule),
       ),
     );
   }
@@ -1852,10 +1945,11 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
       ),
     );
     if (!mounted) return;
-    setState(() {
-      if (mutated == true) _needsRecalc = true;
-      _anchor.markDirty();
-    });
+    if (mutated == true) {
+      _scheduleAutoRecalc();
+    } else {
+      setState(_anchor.markDirty);
+    }
   }
 
   void _showLocationSheet(Location loc) {
@@ -2017,46 +2111,361 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
     );
   }
 
-  Widget _buildPlanBookingBar() {
-    final manifest = BookingManifestBuilder.build(widget.trip);
-    if (manifest.pendingCount <= 0) return const SizedBox.shrink();
-    return Material(
-      color: const Color(0xFFFFF8EC),
-      child: InkWell(
-        onTap: () => _openBookingHub(),
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-          decoration: const BoxDecoration(
-            border: Border(bottom: BorderSide(color: Color(0xFFF3E2C0))),
+  List<({int index, Map<String, dynamic> data})> get _unrestoredSuggestions {
+    final list = widget.initialSuggestions;
+    if (list == null || list.isEmpty) return const [];
+    final out = <({int index, Map<String, dynamic> data})>[];
+    for (var i = 0; i < list.length; i++) {
+      if (!_restoredSuggestionIndices.contains(i)) {
+        out.add((index: i, data: list[i]));
+      }
+    }
+    return out;
+  }
+
+  /// 合并后的单条紧凑状态胶囊栏（待订票务 · 自动重算状态 · AI 备选 · 调参数）
+  Widget _buildUnifiedStatusCapsuleBar() {
+    final pendingBookings = _mode == _PreviewMode.plan
+        ? BookingManifestBuilder.build(widget.trip).pendingCount
+        : 0;
+    final hasRecalcPill = _recalculating || _recalcFailed || _needsRecalc || _showSyncedBadge;
+    final unrestored = _unrestoredSuggestions;
+    final hasAdjust = widget.onBackToAdjustParams != null;
+
+    if (pendingBookings <= 0 && !hasRecalcPill && unrestored.isEmpty && !hasAdjust) {
+      return const SizedBox.shrink();
+    }
+
+    Widget? recalcPill;
+    if (_recalculating) {
+      recalcPill = _statusPill(
+        key: const ValueKey('capsule_recalculating'),
+        bg: OctopusColors.primarySoft,
+        fg: OctopusColors.primaryInk,
+        leading: const SizedBox(
+          width: 12,
+          height: 12,
+          child: CircularProgressIndicator(strokeWidth: 2, color: OctopusColors.primary),
+        ),
+        label: '正在同步路线时刻…',
+        onTap: null,
+      );
+    } else if (_recalcFailed) {
+      recalcPill = _statusPill(
+        key: const ValueKey('capsule_recalc_failed'),
+        bg: const Color(0xFFFFEFEF),
+        fg: CraftPalette.danger,
+        icon: Icons.error_outline_rounded,
+        label: '同步失败 · 点此重试',
+        onTap: () => _recalcSchedule(),
+      );
+    } else if (_needsRecalc) {
+      recalcPill = _statusPill(
+        key: const ValueKey('capsule_recalc_pending'),
+        bg: const Color(0xFFFFF8E1),
+        fg: const Color(0xFF9A5B00),
+        icon: Icons.sync_rounded,
+        label: widget.enableAutoRecalc ? '即将自动同步…' : '点此同步时刻',
+        onTap: () => _recalcSchedule(),
+      );
+    } else if (_showSyncedBadge) {
+      recalcPill = _statusPill(
+        key: const ValueKey('capsule_recalc_synced'),
+        bg: const Color(0xFFEAF9F2),
+        fg: const Color(0xFF1B8F5E),
+        icon: Icons.check_circle_rounded,
+        label: '时刻已同步',
+        onTap: null,
+      );
+    }
+
+    return Container(
+      key: const ValueKey('unified_status_capsule_bar'),
+      color: Colors.white,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+            child: Row(
+              children: [
+                if (pendingBookings > 0) ...[
+                  _statusPill(
+                    key: const ValueKey('capsule_pending_booking'),
+                    bg: const Color(0xFFFFF8EC),
+                    fg: const Color(0xFF8A5A00),
+                    label: '🎫 $pendingBookings项待订 · 比价 ›',
+                    onTap: _openBookingHub,
+                  ),
+                  const SizedBox(width: 8),
+                ],
+                if (recalcPill != null) ...[
+                  AnimatedSwitcher(
+                    duration: const Duration(milliseconds: 200),
+                    child: recalcPill,
+                  ),
+                  const SizedBox(width: 8),
+                ],
+                if (unrestored.isNotEmpty) ...[
+                  _statusPill(
+                    key: const ValueKey('capsule_ai_suggestions'),
+                    bg: OctopusColors.primarySoft,
+                    fg: OctopusColors.primaryInk,
+                    icon: Icons.push_pin_outlined,
+                    label: '备选+${unrestored.length}',
+                    onTap: _showRestoreSuggestionsSheet,
+                  ),
+                  const SizedBox(width: 8),
+                ],
+                if (hasAdjust)
+                  _statusPill(
+                    key: const ValueKey('capsule_adjust_params'),
+                    bg: const Color(0xFFF3F4F8),
+                    fg: OctopusColors.ink,
+                    icon: Icons.tune_rounded,
+                    label: '调参数',
+                    onTap: widget.onBackToAdjustParams,
+                  ),
+              ],
+            ),
           ),
-          child: Row(
-            children: [
-              const Text('🎫', style: TextStyle(fontSize: 14)),
-              const SizedBox(width: 6),
-              Expanded(
-                child: Text(
-                  '待备齐 ${manifest.pendingCount} 项票务/酒店',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w700,
-                    color: Color(0xFF8A5A00),
+          AnimatedBuilder(
+            animation: _autoRecalcCtrl,
+            builder: (_, __) {
+              if (!_autoRecalcCtrl.isAnimating && !_recalculating) {
+                return const Divider(height: 1, color: PreviewColors.line);
+              }
+              return SizedBox(
+                height: 2,
+                child: LinearProgressIndicator(
+                  value: _recalculating ? null : _autoRecalcCtrl.value,
+                  backgroundColor: PreviewColors.line,
+                  valueColor: const AlwaysStoppedAnimation<Color>(OctopusColors.primary),
+                ),
+              );
+            },
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _statusPill({
+    Key? key,
+    required Color bg,
+    required Color fg,
+    IconData? icon,
+    Widget? leading,
+    required String label,
+    VoidCallback? onTap,
+  }) {
+    final pill = Container(
+      key: key,
+      height: 30,
+      padding: const EdgeInsets.symmetric(horizontal: 11),
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(999),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (leading != null) ...[
+            leading,
+            const SizedBox(width: 6),
+          ] else if (icon != null) ...[
+            Icon(icon, size: 14, color: fg),
+            const SizedBox(width: 4),
+          ],
+          Text(
+            label,
+            style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: fg),
+          ),
+        ],
+      ),
+    );
+    if (onTap == null) return pill;
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: () {
+        CraftHaptics.selection();
+        onTap();
+      },
+      child: pill,
+    );
+  }
+
+  void _showRestoreSuggestionsSheet() {
+    final unrestored = _unrestoredSuggestions;
+    final warnings = widget.initialWarnings ?? const <String>[];
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.white,
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
+      builder: (ctx) => SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 12, 20, 18),
+          child: ConstrainedBox(
+            constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(ctx).height * 0.65),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Center(
+                  child: Container(
+                    width: 36,
+                    height: 4,
+                    margin: const EdgeInsets.only(bottom: 14),
+                    decoration: BoxDecoration(
+                      color: OctopusColors.cardLine,
+                      borderRadius: BorderRadius.circular(999),
+                    ),
                   ),
                 ),
-              ),
-              const Text(
-                '四平台比价预订 ›',
-                style: TextStyle(
-                  fontSize: 12.5,
-                  fontWeight: FontWeight.w800,
-                  color: OctopusColors.primaryInk,
+                const Text(
+                  '备选景点与行程说明',
+                  style: TextStyle(fontSize: 17.5, fontWeight: FontWeight.w800, color: OctopusColors.ink),
                 ),
-              ),
-            ],
+                const SizedBox(height: 10),
+                Flexible(
+                  child: ListView(
+                    shrinkWrap: true,
+                    children: [
+                      if (unrestored.isNotEmpty) ...[
+                        const Text(
+                          '暂未排入的景点（点击一键加回行程）',
+                          style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: OctopusColors.sub),
+                        ),
+                        const SizedBox(height: 8),
+                        for (final item in unrestored)
+                          Container(
+                            margin: const EdgeInsets.only(bottom: 8),
+                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                            decoration: BoxDecoration(
+                              color: OctopusColors.cardPlain,
+                              borderRadius: BorderRadius.circular(14),
+                              border: Border.all(color: OctopusColors.cardLine),
+                            ),
+                            child: Row(
+                              children: [
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        (item.data['name'] ?? '').toString(),
+                                        style: const TextStyle(
+                                          fontSize: 15,
+                                          fontWeight: FontWeight.w700,
+                                          color: OctopusColors.ink,
+                                        ),
+                                      ),
+                                      if ((item.data['city'] ?? '').toString().isNotEmpty)
+                                        Text(
+                                          (item.data['city'] ?? '').toString(),
+                                          style: const TextStyle(fontSize: 12.5, color: OctopusColors.sub),
+                                        ),
+                                    ],
+                                  ),
+                                ),
+                                TextButton.icon(
+                                  onPressed: () {
+                                    Navigator.pop(ctx);
+                                    _restoreAiSuggestion(item.index, item.data);
+                                  },
+                                  style: TextButton.styleFrom(
+                                    backgroundColor: OctopusColors.primarySoft,
+                                    foregroundColor: OctopusColors.primaryInk,
+                                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(999)),
+                                  ),
+                                  icon: const Icon(Icons.add_rounded, size: 16),
+                                  label: const Text('加回行程', style: TextStyle(fontWeight: FontWeight.w700)),
+                                ),
+                              ],
+                            ),
+                          ),
+                      ],
+                      if (warnings.isNotEmpty) ...[
+                        const SizedBox(height: 8),
+                        Text(
+                          '生成说明（${warnings.length} 条）',
+                          style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: OctopusColors.sub),
+                        ),
+                        const SizedBox(height: 6),
+                        for (final w in warnings)
+                          Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 4),
+                            child: Text(
+                              '• $w',
+                              style: const TextStyle(fontSize: 13.5, height: 1.45, color: OctopusColors.ink),
+                            ),
+                          ),
+                      ],
+                    ],
+                  ),
+                ),
+              ],
+            ),
           ),
         ),
       ),
+    );
+  }
+
+  Future<void> _restoreAiSuggestion(int index, Map<String, dynamic> sug) async {
+    final days = _days;
+    if (days.isEmpty) return;
+    final sugCity = (sug['city'] ?? '').toString().trim();
+    var targetDayIdx = _activeDayIndex.clamp(0, days.length - 1);
+    if (sugCity.isNotEmpty) {
+      for (var i = 0; i < days.length; i++) {
+        if (days[i].locations.any((l) => (l.city ?? '').contains(sugCity) || sugCity.contains(l.city ?? '__'))) {
+          targetDayIdx = i;
+          break;
+        }
+      }
+    }
+    final targetDay = days[targetDayIdx];
+    final insertAt = _bestInsertIndexForDay(targetDay);
+    final locs = List<Location>.from(targetDay.locations);
+    final restoredLoc = Location(
+      name: (sug['name'] ?? '').toString(),
+      address: (sug['address'] ?? '').toString(),
+      latitude: (sug['lat'] as num?)?.toDouble() ?? (sug['latitude'] as num?)?.toDouble(),
+      longitude: (sug['lng'] as num?)?.toDouble() ?? (sug['longitude'] as num?)?.toDouble(),
+      city: sugCity.isEmpty ? null : sugCity,
+      type: LocationType.attraction,
+      stayMinutes: 90,
+      rating: (sug['rating'] as num?)?.toDouble(),
+      experienceNote: '已从备选景点一键加回',
+    );
+    if (insertAt > 0) {
+      restoredLoc.transport = _makeEstimatedIntraEdge(locs[insertAt - 1], restoredLoc);
+      restoredLoc.transportMinutes = restoredLoc.transport?.durationMinutes;
+    }
+    locs.insert(insertAt, restoredLoc);
+    final updatedDay = TripDay(
+      id: targetDay.id,
+      date: targetDay.date,
+      dayNumber: targetDay.dayNumber,
+      locations: locs,
+    );
+    _cascadeLocalDayTimings(updatedDay, fromIndex: insertAt);
+    days[targetDayIdx] = updatedDay;
+    _persistDays(days);
+    await context.read<TripProvider>().updateTrip(widget.trip);
+    if (!mounted) return;
+    CraftHaptics.light();
+    setState(() {
+      _restoredSuggestionIndices.add(index);
+      _activeDayIndex = targetDayIdx;
+    });
+    _scheduleAutoRecalc();
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('已将「${restoredLoc.name}」加回第 ${targetDay.dayNumber} 天')),
     );
   }
 
@@ -2139,18 +2548,15 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
       return;
     }
     if (!mounted) return;
-    final go = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(OtaDeepLink.confirmTitle(purpose)),
-        content: Text(OtaDeepLink.confirmText(loc, purpose)),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
-          TextButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('继续')),
-        ],
-      ),
+    final go = await OctopusBottomSheet.showConfirm(
+      context,
+      title: OtaDeepLink.confirmTitle(purpose),
+      message: OtaDeepLink.confirmText(loc, purpose),
+      confirmLabel: '继续跳转',
+      cancelLabel: '取消',
+      icon: Icons.open_in_new_rounded,
     );
-    if (go != true) return;
+    if (!go) return;
     await _openExternal(url);
   }
 
@@ -2339,8 +2745,12 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
 
     setState(() {
       _needsRecalc = false;
+      _recalcFailed = false;
+      _showSyncedBadge = true;
       _anchor.markDirty();
     });
+    _syncedBadgeCtrl.forward(from: 0);
+    CraftHaptics.selection();
     final durText = result.transport.durationMinutes != null
         ? '（${formatDurationMinutes(result.transport.durationMinutes!)}）'
         : '';
@@ -2419,14 +2829,11 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
     _persistDays(days);
     await context.read<TripProvider>().updateTrip(widget.trip);
     if (!mounted) return;
-    setState(() {
-      _needsRecalc = true;
-      _anchor.markDirty();
-    });
+    CraftHaptics.light();
+    _scheduleAutoRecalc();
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
-        content: Text('已将「${loc.name}」移到第 ${days[targetIdx].dayNumber} 天'),
-        action: SnackBarAction(label: '重算时刻', onPressed: _recalcSchedule),
+        content: Text('已将「${loc.name}」移到第 ${days[targetIdx].dayNumber} 天，即将自动重算'),
       ),
     );
   }
@@ -2934,37 +3341,17 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
   }
 
   Future<void> _recordLineActualTime(TripDay day, Location loc, Transport edge) async {
-    final depCtrl = TextEditingController(text: edge.actualDepartureTime ?? edge.departureTime ?? '');
-    final arrCtrl = TextEditingController(text: edge.actualArrivalTime ?? edge.arrivalTime ?? '');
-    final saved = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text('记录「${edge.displayName} → ${loc.name}」真实时间', style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold)),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            TextField(
-              controller: depCtrl,
-              decoration: const InputDecoration(labelText: '真实出发/上车时间 (HH:mm)', border: OutlineInputBorder()),
-            ),
-            const SizedBox(height: 10),
-            TextField(
-              controller: arrCtrl,
-              decoration: const InputDecoration(labelText: '真实抵达/下车时间 (HH:mm)', border: OutlineInputBorder()),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
-          TextButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('保存')),
-        ],
-      ),
+    final res = await OctopusBottomSheet.showDualTextInput(
+      context,
+      title: '记录「${edge.displayName} → ${loc.name}」真实时间',
+      firstLabel: '真实出发/上车时间 (HH:mm)',
+      secondLabel: '真实抵达/下车时间 (HH:mm)',
+      firstInitial: edge.actualDepartureTime ?? edge.departureTime ?? '',
+      secondInitial: edge.actualArrivalTime ?? edge.arrivalTime ?? '',
     );
-    final dep = depCtrl.text.trim();
-    final arr = arrCtrl.text.trim();
-    depCtrl.dispose();
-    arrCtrl.dispose();
-    if (saved != true || !mounted) return;
+    if (res == null || !mounted) return;
+    final dep = res.first.trim();
+    final arr = res.second.trim();
     ElementTimelineEngine.recordLineTiming(
       day,
       edge.id,
@@ -2980,62 +3367,67 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
 
   // ---------------- 动态重算 ----------------
 
-  Widget _buildRecalcPromptBanner() {
-    return Container(
-      color: const Color(0xFFFFF8E1),
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-      child: Row(
-        children: [
-          const Icon(Icons.sync_rounded, size: 15, color: Color(0xFFB26A00)),
-          const SizedBox(width: 6),
-          const Expanded(
-            child: Text(
-              '站点顺序、住宿或停留已改动，建议重算真实车程与到达时刻',
-              style: TextStyle(fontSize: 11.5, color: Color(0xFF7A4F01)),
-            ),
-          ),
-          TextButton(
-            onPressed: _recalculating ? null : _recalcSchedule,
-            style: TextButton.styleFrom(
-              foregroundColor: const Color(0xFF5B58D6),
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-              minimumSize: Size.zero,
-              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-            ),
-            child: Text(_recalculating ? '重算中…' : '一键重算', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
-          ),
-        ],
-      ),
-    );
+  void _scheduleAutoRecalc() {
+    if (!mounted) return;
+    setState(() {
+      _needsRecalc = true;
+      _recalcFailed = false;
+      _showSyncedBadge = false;
+      _anchor.markDirty();
+    });
+    if (widget.enableAutoRecalc) {
+      _autoRecalcCtrl.forward(from: 0);
+    }
   }
 
-  Future<void> _recalcSchedule({String? successPrefix, String? fallbackMessage}) async {
+  Future<void> _recalcSchedule({
+    String? successPrefix,
+    String? fallbackMessage,
+    bool silentSuccess = false,
+  }) async {
     if (_recalculating) return;
-    setState(() => _recalculating = true);
+    _autoRecalcCtrl.stop();
+    setState(() {
+      _recalculating = true;
+      _recalcFailed = false;
+    });
     try {
       final warnings = await context.read<TripProvider>().recalcTripSchedule(
             widget.trip,
             scope: 'trip',
           );
       if (!mounted) return;
+      CraftHaptics.light();
       setState(() {
         _needsRecalc = false;
+        _recalcFailed = false;
+        _showSyncedBadge = true;
         _anchor.markDirty();
       });
-      final base = successPrefix ?? '已重算全行程交通耗时与到达时刻';
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(warnings.isEmpty ? base : '$base · ${warnings.first}'),
-        ),
-      );
+      _syncedBadgeCtrl.forward(from: 0);
+      if (!silentSuccess || warnings.isNotEmpty) {
+        final base = successPrefix ?? '已重算全行程交通耗时与到达时刻';
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(warnings.isEmpty ? base : '$base · ${warnings.first}'),
+          ),
+        );
+      }
     } catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(fallbackMessage ?? '重算失败：$e'),
-          action: SnackBarAction(label: '重试重算', onPressed: _recalcSchedule),
-        ),
-      );
+      setState(() {
+        _recalcFailed = true;
+        _needsRecalc = true;
+        _showSyncedBadge = false;
+      });
+      if (!silentSuccess) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(fallbackMessage ?? '重算失败：$e'),
+            action: SnackBarAction(label: '重试重算', onPressed: _recalcSchedule),
+          ),
+        );
+      }
     } finally {
       if (mounted) setState(() => _recalculating = false);
     }
@@ -3043,29 +3435,14 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
 
   Future<void> _editExperienceNote(Location loc) async {
     final provider = context.read<TripProvider>();
-    final ctrl = TextEditingController(text: loc.experienceNote ?? '');
-    final saved = await showDialog<String>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text('「${loc.name}」游玩与避坑经验', style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold)),
-        content: TextField(
-          controller: ctrl,
-          maxLines: 3,
-          autofocus: true,
-          decoration: const InputDecoration(
-            hintText: '如：招牌菜、最佳机位、提前预约时间、避坑提醒…',
-            border: OutlineInputBorder(),
-          ),
-        ),
-        actions: [
-          if (loc.experienceNote != null && loc.experienceNote!.isNotEmpty)
-            TextButton(onPressed: () => Navigator.pop(ctx, ''), child: const Text('清空')),
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
-          TextButton(onPressed: () => Navigator.pop(ctx, ctrl.text), child: const Text('保存')),
-        ],
-      ),
+    final saved = await OctopusBottomSheet.showTextInput(
+      context,
+      title: '「${loc.name}」游玩与避坑经验',
+      initialValue: loc.experienceNote ?? '',
+      hintText: '如：招牌菜、最佳机位、提前预约时间、避坑提醒…',
+      maxLines: 3,
+      clearLabel: (loc.experienceNote != null && loc.experienceNote!.isNotEmpty) ? '清空' : null,
     );
-    ctrl.dispose();
     if (saved == null || !mounted) return;
     loc.experienceNote = saved.trim().isEmpty ? null : saved.trim();
     _persistDays(_days);

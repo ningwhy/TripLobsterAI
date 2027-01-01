@@ -12,6 +12,7 @@ import '../services/api_client.dart';
 import '../theme/octopus_theme.dart';
 import '../utils/booking_manifest.dart';
 import '../utils/map_track_builder.dart';
+import '../widgets/common/octopus_bottom_sheet.dart';
 import '../widgets/map/trip_share_poster_sheet.dart';
 import 'ai_plan_page.dart';
 import 'cloud_settings_page.dart';
@@ -1581,25 +1582,21 @@ class _HomePageState extends State<HomePage> {
     }
   }
 
-  void _confirmDeleteTrip(Trip trip) {
-    showDialog<void>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('删除行程'),
-        content: Text('确定要删除「${trip.name}」吗？此操作不可恢复。'),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
-          TextButton(
-            onPressed: () {
-              Navigator.pop(ctx);
-              context.read<TripProvider>().deleteTrip(trip.id);
-              ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('已删除「${trip.name}」')));
-            },
-            style: TextButton.styleFrom(foregroundColor: OctopusColors.cardRed),
-            child: const Text('删除'),
-          ),
-        ],
-      ),
+  Future<void> _confirmDeleteTrip(Trip trip) async {
+    final ok = await OctopusBottomSheet.showConfirm(
+      context,
+      title: '删除行程',
+      message: '确定要删除「${trip.name}」吗？此操作不可恢复。',
+      confirmLabel: '确认删除',
+      cancelLabel: '取消',
+      isDestructive: true,
+      icon: Icons.delete_outline_rounded,
+    );
+    if (!ok || !mounted) return;
+    await context.read<TripProvider>().deleteTrip(trip.id);
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('已删除「${trip.name}」')),
     );
   }
 
@@ -1613,42 +1610,20 @@ class _HomePageState extends State<HomePage> {
       Navigator.push(context, MaterialPageRoute(builder: (_) => const CloudSettingsPage()));
       return;
     }
-    final codeCtrl = TextEditingController();
-    final nameCtrl = TextEditingController();
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (dlg) => AlertDialog(
-        title: const Text('加入同行小队'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            TextField(
-              controller: codeCtrl,
-              textCapitalization: TextCapitalization.characters,
-              decoration: const InputDecoration(labelText: '6 位邀请码'),
-            ),
-            const SizedBox(height: 8),
-            TextField(
-              controller: nameCtrl,
-              decoration: const InputDecoration(labelText: '你的昵称（选填）'),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(dlg, false), child: const Text('取消')),
-          ElevatedButton(
-            onPressed: () => Navigator.pop(dlg, true),
-            style: ElevatedButton.styleFrom(backgroundColor: OctopusColors.primary, foregroundColor: Colors.white),
-            child: const Text('加入'),
-          ),
-        ],
-      ),
+    final input = await OctopusBottomSheet.showDualTextInput(
+      context,
+      title: '加入同行小队',
+      subtitle: '输入好友分享的 6 位邀请码即可同步行程与相册。',
+      firstLabel: '6 位邀请码',
+      secondLabel: '你的昵称（选填）',
+      firstCapitalization: TextCapitalization.characters,
+      confirmLabel: '立即加入',
+      cancelLabel: '取消',
     );
-    final code = codeCtrl.text.trim();
-    final nick = nameCtrl.text.trim();
-    codeCtrl.dispose();
-    nameCtrl.dispose();
-    if (ok != true || code.isEmpty || !context.mounted) return;
+    if (input == null || !context.mounted) return;
+    final code = input.first.trim();
+    final nick = input.second.trim();
+    if (code.isEmpty) return;
     try {
       final trip = await context.read<TripProvider>().joinSharedTrip(code: code, memberName: nick);
       if (!context.mounted) return;

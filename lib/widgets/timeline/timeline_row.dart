@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../design_craft/craft_tokens.dart';
 import '../../models/trip_models.dart';
+import '../../theme/octopus_theme.dart';
 import '../../theme/preview_theme.dart';
 
 /// 时间线的一行：时间列(48) + 圆点列(26) + 卡片区
@@ -33,12 +34,8 @@ class TimelineRow extends StatelessWidget {
         SizedBox(
           width: 56,
           child: Padding(
-            padding: const EdgeInsets.only(top: 15, right: 6),
-            child: Text(
-              timeText ?? '',
-              textAlign: TextAlign.right,
-              style: PreviewText.timeCol.copyWith(fontFeatures: CraftTypography.tabularFeatures),
-            ),
+            padding: const EdgeInsets.only(top: 13, right: 6),
+            child: _AnimatedTimeStamp(timeText: timeText ?? ''),
           ),
         ),
         SizedBox(
@@ -108,6 +105,88 @@ class TimelineBlock extends StatelessWidget {
         ),
         Column(children: rows),
       ],
+    );
+  }
+}
+
+/// 时刻变动时的滚动数字与柔和高亮脉冲（仅在值变化时运行 360ms 有限动画，绝不闲置循环）
+class _AnimatedTimeStamp extends StatefulWidget {
+  final String timeText;
+
+  const _AnimatedTimeStamp({required this.timeText});
+
+  @override
+  State<_AnimatedTimeStamp> createState() => _AnimatedTimeStampState();
+}
+
+class _AnimatedTimeStampState extends State<_AnimatedTimeStamp>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _pulseCtrl;
+
+  @override
+  void initState() {
+    super.initState();
+    _pulseCtrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 360),
+    );
+  }
+
+  @override
+  void didUpdateWidget(covariant _AnimatedTimeStamp oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.timeText != widget.timeText &&
+        oldWidget.timeText.isNotEmpty &&
+        widget.timeText.isNotEmpty) {
+      _pulseCtrl.forward(from: 0);
+    }
+  }
+
+  @override
+  void dispose() {
+    _pulseCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: _pulseCtrl,
+      builder: (context, child) {
+        final v = _pulseCtrl.value;
+        final tintAlpha = _pulseCtrl.isAnimating ? (1.0 - v) : 0.0;
+        return Container(
+          padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 2),
+          decoration: BoxDecoration(
+            color: OctopusColors.primarySoft.withValues(alpha: tintAlpha),
+            borderRadius: BorderRadius.circular(6),
+          ),
+          child: child,
+        );
+      },
+      child: AnimatedSwitcher(
+        duration: const Duration(milliseconds: 300),
+        switchInCurve: Curves.easeOutCubic,
+        switchOutCurve: Curves.easeInCubic,
+        // 只保留当前帧节点，确保重算完成过渡中/后均不会残留重复旧文本
+        layoutBuilder: (currentChild, _) => currentChild ?? const SizedBox.shrink(),
+        transitionBuilder: (child, anim) => FadeTransition(
+          opacity: anim,
+          child: SlideTransition(
+            position: Tween<Offset>(
+              begin: const Offset(0, 0.28),
+              end: Offset.zero,
+            ).animate(anim),
+            child: child,
+          ),
+        ),
+        child: Text(
+          widget.timeText,
+          key: ValueKey(widget.timeText),
+          textAlign: TextAlign.right,
+          style: PreviewText.timeCol.copyWith(fontFeatures: CraftTypography.tabularFeatures),
+        ),
+      ),
     );
   }
 }

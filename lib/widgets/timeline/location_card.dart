@@ -90,6 +90,9 @@ class LocationCard extends StatelessWidget {
   /// 极简大字模式（预览页开启，减少冗余副行与操作链；默认 false 保持既有单测 100% 兼容）
   final bool concise;
 
+  /// 是否显示长按拖拽排序手柄提示（仅在 concise 模式且站点可拖拽时开启）
+  final bool showDragHandle;
+
   const LocationCard({
     super.key,
     required this.location,
@@ -113,6 +116,7 @@ class LocationCard extends StatelessWidget {
     this.onRecordArrival,
     this.onRecordLeave,
     this.concise = false,
+    this.showDragHandle = false,
   });
 
   @override
@@ -254,8 +258,12 @@ class LocationCard extends StatelessWidget {
                     const Text('📌', style: TextStyle(fontSize: 10)),
                 ],
                 if (concise) ...[
-                  const SizedBox(width: 2),
-                  const Icon(Icons.chevron_right_rounded, size: 17, color: PreviewColors.dim),
+                  if (showDragHandle) ...[
+                    const SizedBox(width: 2),
+                    const Icon(Icons.drag_indicator_rounded, size: 16, color: PreviewColors.dim),
+                  ],
+                  const SizedBox(width: 1),
+                  const Icon(Icons.chevron_right_rounded, size: 18, color: PreviewColors.dim),
                 ],
               ],
             ),
@@ -326,10 +334,10 @@ class LocationCard extends StatelessWidget {
                           loc.voucherCode != null && loc.voucherCode!.trim().isNotEmpty
                               ? '🎫 已备齐 · ${loc.voucherCode}'
                               : '🎫 已备齐',
-                          style: const TextStyle(
-                            fontSize: 10.5,
+                          style: TextStyle(
+                            fontSize: concise ? 12 : 10.5,
                             fontWeight: FontWeight.w600,
-                            color: Color(0xFF0D9B84),
+                            color: const Color(0xFF0D9B84),
                           ),
                         ),
                       ),
@@ -346,10 +354,10 @@ class LocationCard extends StatelessWidget {
                           padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                           child: Text(
                             '📷 ${loc.photoIds.length}张照片',
-                            style: const TextStyle(
-                              fontSize: 10.5,
+                            style: TextStyle(
+                              fontSize: concise ? 12 : 10.5,
                               fontWeight: FontWeight.w600,
-                              color: Color(0xFF5B58D6),
+                              color: const Color(0xFF5B58D6),
                             ),
                           ),
                         ),
@@ -364,10 +372,10 @@ class LocationCard extends StatelessWidget {
                 '💡 ${loc.experienceNote!.trim()}',
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                  fontSize: 11,
+                style: TextStyle(
+                  fontSize: concise ? 12.5 : 11,
                   height: 1.35,
-                  color: Color(0xFF5B58D6),
+                  color: const Color(0xFF5B58D6),
                 ),
               ),
             ],
@@ -524,17 +532,25 @@ class LocationCard extends StatelessWidget {
 
   Widget _pillAction(String text, VoidCallback onTap, {required Color bg, required Color fg}) {
     return GestureDetector(
+      behavior: HitTestBehavior.opaque,
       onTap: onTap,
-      child: DecoratedBox(
-        decoration: BoxDecoration(
-          color: bg,
-          borderRadius: BorderRadius.circular(999),
-        ),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-          child: Text(
-            text,
-            style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: fg),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: 38),
+        child: Align(
+          alignment: Alignment.center,
+          widthFactor: 1.0,
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              color: bg,
+              borderRadius: BorderRadius.circular(999),
+            ),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+              child: Text(
+                text,
+                style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700, color: fg),
+              ),
+            ),
           ),
         ),
       ),

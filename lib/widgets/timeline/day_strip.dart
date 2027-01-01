@@ -97,8 +97,8 @@ class DayStrip extends StatelessWidget {
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: PreviewText.dayNumSub.copyWith(
-                fontSize: 11.5,
-                color: selected ? PreviewColors.navy.withValues(alpha: 0.85) : Colors.white.withValues(alpha: 0.8),
+                fontSize: 12.5,
+                color: selected ? PreviewColors.navy.withValues(alpha: 0.85) : Colors.white.withValues(alpha: 0.85),
               ),
             ),
           ],

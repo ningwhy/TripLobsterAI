@@ -37,7 +37,7 @@ class DayGroupHeader extends StatelessWidget {
 
     return Container(
       color: PreviewColors.dateBarBg,
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
       child: Row(
         children: [
           Text(
@@ -52,58 +52,72 @@ class DayGroupHeader extends StatelessWidget {
             ),
           ],
           if (onTuneSpring != null && effectiveCount > 0) ...[
-            const SizedBox(width: 8),
+            const SizedBox(width: 4),
             GestureDetector(
+              behavior: HitTestBehavior.opaque,
               onTap: onTuneSpring,
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                decoration: BoxDecoration(
-                  color: OctopusColors.primarySoft,
-                  borderRadius: BorderRadius.circular(999),
-                ),
-                child: const Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(Icons.tune_rounded, size: 13, color: OctopusColors.primaryInk),
-                    SizedBox(width: 3),
-                    Text(
-                      '松紧',
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w700,
-                        color: OctopusColors.primaryInk,
-                      ),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(minHeight: 40, minWidth: 54),
+                child: Align(
+                  alignment: Alignment.center,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5.5),
+                    decoration: BoxDecoration(
+                      color: OctopusColors.primarySoft,
+                      borderRadius: BorderRadius.circular(999),
                     ),
-                  ],
+                    child: const Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(Icons.tune_rounded, size: 13.5, color: OctopusColors.primaryInk),
+                        SizedBox(width: 3),
+                        Text(
+                          '松紧',
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w700,
+                            color: OctopusColors.primaryInk,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
                 ),
               ),
             ),
           ],
           if (onAddSpot != null) ...[
-            const SizedBox(width: 6),
+            const SizedBox(width: 2),
             GestureDetector(
               key: ValueKey('day_add_spot_${day.dayNumber}'),
+              behavior: HitTestBehavior.opaque,
               onTap: onAddSpot,
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                decoration: BoxDecoration(
-                  color: const Color(0xFFEAF9F2),
-                  borderRadius: BorderRadius.circular(999),
-                ),
-                child: const Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(Icons.add_rounded, size: 14, color: Color(0xFF1B8F5E)),
-                    SizedBox(width: 1),
-                    Text(
-                      '加点',
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w700,
-                        color: Color(0xFF1B8F5E),
-                      ),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(minHeight: 40, minWidth: 54),
+                child: Align(
+                  alignment: Alignment.center,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5.5),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFEAF9F2),
+                      borderRadius: BorderRadius.circular(999),
                     ),
-                  ],
+                    child: const Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(Icons.add_rounded, size: 14.5, color: Color(0xFF1B8F5E)),
+                        SizedBox(width: 1),
+                        Text(
+                          '加点',
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w700,
+                            color: Color(0xFF1B8F5E),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
                 ),
               ),
             ),

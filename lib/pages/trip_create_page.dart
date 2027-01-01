@@ -3,7 +3,9 @@ import 'package:provider/provider.dart';
 import '../providers/trip_provider.dart';
 import '../models/trip_models.dart';
 import '../services/amap_service.dart';
+import '../theme/octopus_theme.dart';
 import '../utils/wizard_step.dart';
+import '../widgets/common/octopus_bottom_sheet.dart';
 import '../widgets/create_wizard/step_indicator.dart';
 import '../widgets/create_wizard/step_option_card.dart';
 import '../widgets/create_wizard/transport_arrival.dart';
@@ -73,23 +75,68 @@ class _TripCreatePageState extends State<TripCreatePage> {
     final provider = context.watch<TripProvider>();
     final homeLocation = provider.homeLocation;
 
+    const stepTitles = ['基本信息', '起止日期', '交通与地点', '确认行程'];
     return Scaffold(
+      backgroundColor: OctopusColors.cardPlain,
       appBar: AppBar(
-        title: Text(_isEditing ? '编辑行程' : '创建行程'),
+        backgroundColor: Colors.white,
+        surfaceTintColor: Colors.white,
+        elevation: 0,
+        centerTitle: true,
+        title: Text(
+          _isEditing ? '编辑行程' : '创建行程',
+          style: const TextStyle(
+            fontSize: 17,
+            fontWeight: FontWeight.w800,
+            color: OctopusColors.ink,
+          ),
+        ),
         leading: IconButton(
-          icon: const Icon(Icons.arrow_back),
+          icon: const Icon(Icons.arrow_back_ios_new_rounded, size: 19, color: OctopusColors.ink),
           onPressed: () => _showBackDialog(),
+        ),
+        bottom: const PreferredSize(
+          preferredSize: Size.fromHeight(1),
+          child: Divider(height: 1, color: OctopusColors.cardLine),
         ),
       ),
       body: Column(
         children: [
-          // 顶部步骤圆点（原型 :119-124），点击可直接跳步
-          Padding(
-            padding: const EdgeInsets.symmetric(vertical: 10),
-            child: WizardStepIndicator(
-              current: _step,
-              total: kWizardStepCount,
-              onStepTap: _goToStep,
+          // 顶部步骤圆点与步骤标题（保持 wizardStepDot0..3 点击跳步）
+          Container(
+            color: Colors.white,
+            padding: const EdgeInsets.fromLTRB(20, 10, 20, 12),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                WizardStepIndicator(
+                  current: _step,
+                  total: kWizardStepCount,
+                  onStepTap: _goToStep,
+                ),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    Text(
+                      stepTitles[_step],
+                      style: const TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.w800,
+                        color: OctopusColors.ink,
+                      ),
+                    ),
+                    const Spacer(),
+                    Text(
+                      '${_step + 1} / $kWizardStepCount',
+                      style: const TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                        color: OctopusColors.sub,
+                      ),
+                    ),
+                  ],
+                ),
+              ],
             ),
           ),
           Expanded(
@@ -133,31 +180,43 @@ class _TripCreatePageState extends State<TripCreatePage> {
         TextField(
           key: const Key('tripNameField'),
           controller: _nameController,
+          style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: OctopusColors.ink),
           decoration: InputDecoration(
             hintText: '请输入行程名称',
+            hintStyle: const TextStyle(color: OctopusColors.dim),
             filled: true,
             fillColor: Colors.white,
+            contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
             border: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(12),
-              borderSide: BorderSide.none,
+              borderRadius: BorderRadius.circular(18),
+              borderSide: const BorderSide(color: OctopusColors.cardLine),
+            ),
+            enabledBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(18),
+              borderSide: const BorderSide(color: OctopusColors.cardLine),
+            ),
+            focusedBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(18),
+              borderSide: const BorderSide(color: OctopusColors.primary, width: 1.5),
             ),
           ),
         ),
-        const SizedBox(height: 20),
+        const SizedBox(height: 16),
 
         // 行程类型（原 ChoiceChip 三选项，换成设计图 .opt-card 单选卡）
         Container(
           padding: const EdgeInsets.all(16),
           decoration: BoxDecoration(
             color: Colors.white,
-            borderRadius: BorderRadius.circular(12),
+            borderRadius: BorderRadius.circular(20),
+            border: Border.all(color: OctopusColors.cardLine),
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               const Text(
                 '行程类型',
-                style: TextStyle(fontWeight: FontWeight.w600),
+                style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: OctopusColors.ink),
               ),
               const SizedBox(height: 12),
               StepOptionGroup(
@@ -276,9 +335,16 @@ class _TripCreatePageState extends State<TripCreatePage> {
             margin: const EdgeInsets.only(bottom: 8),
             decoration: BoxDecoration(
               gradient: const LinearGradient(
-                colors: [Color(0xFF667eea), Color(0xFF764ba2)],
+                colors: [OctopusColors.primary, OctopusColors.primaryDeep],
               ),
-              borderRadius: BorderRadius.circular(16),
+              borderRadius: BorderRadius.circular(18),
+              boxShadow: [
+                BoxShadow(
+                  color: OctopusColors.primary.withValues(alpha: 0.24),
+                  blurRadius: 12,
+                  offset: const Offset(0, 4),
+                ),
+              ],
             ),
             child: Material(
               type: MaterialType.transparency,
@@ -410,7 +476,8 @@ class _TripCreatePageState extends State<TripCreatePage> {
           padding: const EdgeInsets.all(16),
           decoration: BoxDecoration(
             color: Colors.white,
-            borderRadius: BorderRadius.circular(12),
+            borderRadius: BorderRadius.circular(20),
+            border: Border.all(color: OctopusColors.cardLine),
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -507,7 +574,10 @@ class _TripCreatePageState extends State<TripCreatePage> {
         // Timeline
         Material(
           color: Colors.white,
-          borderRadius: BorderRadius.circular(12),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(20),
+            side: const BorderSide(color: OctopusColors.cardLine),
+          ),
           clipBehavior: Clip.antiAlias,
           child: Padding(
             padding: const EdgeInsets.all(16),
@@ -521,34 +591,35 @@ class _TripCreatePageState extends State<TripCreatePage> {
                     '行程时间线',
                     style: TextStyle(
                       fontSize: 16,
-                      fontWeight: FontWeight.w600,
+                      fontWeight: FontWeight.w800,
+                      color: OctopusColors.ink,
                     ),
                   ),
                   IconButton(
                     onPressed: _addLocation,
-                    icon: const Icon(Icons.add_circle),
-                    color: const Color(0xFF4A90D9),
+                    icon: const Icon(Icons.add_circle_rounded),
+                    color: OctopusColors.primary,
                   ),
                 ],
               ),
-              const Divider(),
+              const Divider(color: OctopusColors.cardLine),
 
               // Hint
               Container(
                 padding: const EdgeInsets.all(12),
                 margin: const EdgeInsets.only(bottom: 12),
                 decoration: BoxDecoration(
-                  color: const Color(0xFFE3F2FD),
-                  borderRadius: BorderRadius.circular(8),
+                  color: OctopusColors.primarySoft,
+                  borderRadius: BorderRadius.circular(12),
                 ),
                 child: const Row(
                   children: [
-                    Icon(Icons.lightbulb, color: Color(0xFF4A90D9), size: 18),
+                    Icon(Icons.lightbulb_rounded, color: OctopusColors.primaryInk, size: 18),
                     SizedBox(width: 8),
                     Expanded(
                       child: Text(
                         '跨城交通自动触发：添加不同城市地点时，系统会自动弹出交通选择',
-                        style: TextStyle(fontSize: 12, color: Color(0xFF4A90D9)),
+                        style: TextStyle(fontSize: 12.5, color: OctopusColors.primaryInk),
                       ),
                     ),
                   ],
@@ -590,10 +661,11 @@ class _TripCreatePageState extends State<TripCreatePage> {
       padding: const EdgeInsets.all(16),
       children: [
         Container(
-          padding: const EdgeInsets.all(16),
+          padding: const EdgeInsets.all(18),
           decoration: BoxDecoration(
             color: Colors.white,
-            borderRadius: BorderRadius.circular(12),
+            borderRadius: BorderRadius.circular(20),
+            border: Border.all(color: OctopusColors.cardLine),
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -602,8 +674,9 @@ class _TripCreatePageState extends State<TripCreatePage> {
                 _nameController.text,
                 key: const Key('confirmName'),
                 style: const TextStyle(
-                  fontSize: 16,
-                  fontWeight: FontWeight.w600,
+                  fontSize: 18,
+                  fontWeight: FontWeight.w800,
+                  color: OctopusColors.ink,
                 ),
               ),
               const SizedBox(height: 8),
@@ -746,64 +819,73 @@ class _TripCreatePageState extends State<TripCreatePage> {
   Widget _buildBottomNav() {
     final bool isLast = _step == kWizardStepCount - 1;
     return Container(
-      padding: const EdgeInsets.fromLTRB(16, 10, 16, 18),
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
       decoration: const BoxDecoration(
         color: Colors.white,
-        boxShadow: [
-          BoxShadow(
-            color: Color(0x1A000000),
-            blurRadius: 8,
-            offset: Offset(0, -2),
-          ),
-        ],
+        border: Border(top: BorderSide(color: OctopusColors.cardLine)),
       ),
-      child: Row(
-        children: [
-          Expanded(
-            child: OutlinedButton(
-              key: const Key('wizardPrevButton'),
-              // 第 1 步上一步禁用（原型 :380 `prevBtn.disabled = (step === 1)`）
-              onPressed:
-                  _step == 0 ? null : () => setState(() => _step = prevIndex(_step)),
-              style: OutlinedButton.styleFrom(
-                padding: const EdgeInsets.symmetric(vertical: 14),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(12),
-                ),
-              ),
-              child: const Text(kPrevLabel),
-            ),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            flex: 2,
-            child: isLast
-                ? ElevatedButton(
-                    key: const Key('wizardNextButton'),
-                    onPressed: _saveTrip,
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: kWizardPurple,
-                      foregroundColor: Colors.white,
-                      padding: const EdgeInsets.symmetric(vertical: 14),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                    ),
-                    child: Text(actionLabel(_step, kWizardStepCount)),
-                  )
-                : OutlinedButton(
-                    key: const Key('wizardNextButton'),
-                    onPressed: _onNext,
-                    style: OutlinedButton.styleFrom(
-                      padding: const EdgeInsets.symmetric(vertical: 14),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                    ),
-                    child: Text(actionLabel(_step, kWizardStepCount)),
+      child: SafeArea(
+        top: false,
+        child: Row(
+          children: [
+            Expanded(
+              child: OutlinedButton(
+                key: const Key('wizardPrevButton'),
+                // 第 1 步上一步禁用（原型 :380 `prevBtn.disabled = (step === 1)`）
+                onPressed:
+                    _step == 0 ? null : () => setState(() => _step = prevIndex(_step)),
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: OctopusColors.ink,
+                  side: const BorderSide(color: OctopusColors.cardLine, width: 1.4),
+                  padding: const EdgeInsets.symmetric(vertical: 15),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(999),
                   ),
-          ),
-        ],
+                ),
+                child: const Text(kPrevLabel, style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700)),
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              flex: 2,
+              child: isLast
+                  ? ElevatedButton(
+                      key: const Key('wizardNextButton'),
+                      onPressed: _saveTrip,
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: OctopusColors.primary,
+                        foregroundColor: Colors.white,
+                        elevation: 0,
+                        padding: const EdgeInsets.symmetric(vertical: 15),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                      ),
+                      child: Text(
+                        actionLabel(_step, kWizardStepCount),
+                        style: const TextStyle(fontSize: 15.5, fontWeight: FontWeight.w800),
+                      ),
+                    )
+                  : OutlinedButton(
+                      key: const Key('wizardNextButton'),
+                      onPressed: _onNext,
+                      style: OutlinedButton.styleFrom(
+                        backgroundColor: OctopusColors.primary,
+                        foregroundColor: Colors.white,
+                        side: const BorderSide(color: OctopusColors.primary),
+                        padding: const EdgeInsets.symmetric(vertical: 15),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                      ),
+                      child: Text(
+                        actionLabel(_step, kWizardStepCount),
+                        style: const TextStyle(fontSize: 15.5, fontWeight: FontWeight.w800),
+                      ),
+                    ),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -854,31 +936,21 @@ class _TripCreatePageState extends State<TripCreatePage> {
   // 原有方法（语义保持不变）
   // ---------------------------------------------------------------------------
 
-  void _showBackDialog() {
-    showDialog(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('保存行程?'),
-        content: const Text('是否保存当前行程?'),
-        actions: [
-          TextButton(
-            onPressed: () {
-              Navigator.pop(context);
-              Navigator.pop(this.context);
-            },
-            child: const Text('不保存'),
-          ),
-          TextButton(
-            onPressed: () {
-              Navigator.pop(context);
-              _saveTrip();
-            },
-            style: TextButton.styleFrom(foregroundColor: const Color(0xFF4A90D9)),
-            child: const Text('保存'),
-          ),
-        ],
-      ),
+  Future<void> _showBackDialog() async {
+    final save = await OctopusBottomSheet.showConfirm(
+      context,
+      title: '保存行程?',
+      message: '是否保存当前已填写的行程内容？',
+      confirmLabel: '保存',
+      cancelLabel: '不保存',
+      icon: Icons.bookmark_outline_rounded,
     );
+    if (!mounted) return;
+    if (save) {
+      _saveTrip();
+    } else {
+      Navigator.pop(context);
+    }
   }
 
   Widget _buildDatePicker({
@@ -901,10 +973,11 @@ class _TripCreatePageState extends State<TripCreatePage> {
         }
       },
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 14),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
         decoration: BoxDecoration(
           color: Colors.white,
-          borderRadius: BorderRadius.circular(8),
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: OctopusColors.cardLine),
         ),
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -1232,15 +1305,15 @@ class _TripCreatePageState extends State<TripCreatePage> {
   Color _getTypeColor(LocationType type) {
     switch (type) {
       case LocationType.hotel:
-        return const Color(0xFF9B59B6);
+        return OctopusColors.cardGreen;
       case LocationType.attraction:
-        return const Color(0xFFE74C3C);
+        return OctopusColors.primary;
       case LocationType.restaurant:
-        return const Color(0xFFF39C12);
+        return OctopusColors.cardOrange;
       case LocationType.shopping:
-        return const Color(0xFF2ECC71);
+        return const Color(0xFFEC4899);
       case LocationType.transport:
-        return const Color(0xFF4A90D9);
+        return OctopusColors.cardRed;
       default:
         return const Color(0xFF95A5A6);
     }

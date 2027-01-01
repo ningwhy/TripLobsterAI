@@ -369,3 +369,32 @@ class CraftSfx {
     } catch (_) {}
   }
 }
+
+/// 轻量触觉反馈助手（独立于音效开关，确保静音状态下仍保留物理阻尼质感；测试环境零报错）
+class CraftHaptics {
+  CraftHaptics._();
+
+  static void selection() {
+    try {
+      HapticFeedback.selectionClick();
+    } catch (_) {}
+  }
+
+  static void light() {
+    try {
+      HapticFeedback.lightImpact();
+    } catch (_) {}
+  }
+
+  static void medium() {
+    try {
+      HapticFeedback.mediumImpact();
+    } catch (_) {}
+  }
+
+  static void destructive() {
+    try {
+      HapticFeedback.heavyImpact();
+    } catch (_) {}
+  }
+}

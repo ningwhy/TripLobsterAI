@@ -60,14 +60,12 @@ class _AiPlanPageState extends State<AiPlanPage> {
 
   // 从粘贴攻略提取出的实用经验贴士（采纳时自动挂载到匹配地点或首站备注）
   List<String> _importedExperienceNotes = [];
-  // 用户在预览阶段勾选加回的被裁剪候选景点
-  final Set<int> _restoredSuggestionIndices = {};
 
   bool _generating = false;
   int _step = 0; // 3 步极简引导：0=去哪 1=怎么去 2=偏好
   int _pipelineStageIndex = 0;
   Timer? _pipelineTimer;
-  Map<String, dynamic>? _result;
+  String? _activeGeneratedTripId;
   String? _error;
   TripMode _tripMode = TripMode.pureTransit;
   String _intercityVehicle = 'highSpeedTrain';
@@ -451,8 +449,6 @@ class _AiPlanPageState extends State<AiPlanPage> {
         _generating = true;
         _pipelineStageIndex = 0;
         _error = null;
-        _result = null;
-        _restoredSuggestionIndices.clear();
       });
       _startPipelineProgress();
       try {
@@ -481,15 +477,26 @@ class _AiPlanPageState extends State<AiPlanPage> {
           budget: _budget,
           mustVisit: mustList,
         );
-        setState(() => _result = result);
-        CraftSfx.play(CraftSoundCue.success);
-      } on ApiException catch (e) {
-        setState(() => _error = e.message);
-      } catch (_) {
-        setState(() => _error = '生成失败，请稍后再试');
-      } finally {
         _stopPipelineProgress();
+        if (!mounted) return;
         setState(() => _generating = false);
+        await _openGeneratedResultInPreview(result);
+      } on ApiException catch (e) {
+        _stopPipelineProgress();
+        if (mounted) {
+          setState(() {
+            _error = e.message;
+            _generating = false;
+          });
+        }
+      } catch (_) {
+        _stopPipelineProgress();
+        if (mounted) {
+          setState(() {
+            _error = '生成失败，请稍后再试';
+            _generating = false;
+          });
+        }
       }
       return;
     }
@@ -510,8 +517,6 @@ class _AiPlanPageState extends State<AiPlanPage> {
       _generating = true;
       _pipelineStageIndex = 0;
       _error = null;
-      _result = null;
-      _restoredSuggestionIndices.clear();
     });
     _startPipelineProgress();
     try {
@@ -540,33 +545,72 @@ class _AiPlanPageState extends State<AiPlanPage> {
         budget: _budget,
         mustVisit: mustList,
       );
-      setState(() => _result = result);
-      CraftSfx.play(CraftSoundCue.success);
-    } on ApiException catch (e) {
-      setState(() => _error = e.message);
-    } catch (_) {
-      setState(() => _error = '多城走廊生成失败，请稍后再试');
-    } finally {
       _stopPipelineProgress();
+      if (!mounted) return;
       setState(() => _generating = false);
+      await _openGeneratedResultInPreview(result);
+    } on ApiException catch (e) {
+      _stopPipelineProgress();
+      if (mounted) {
+        setState(() {
+          _error = e.message;
+          _generating = false;
+        });
+      }
+    } catch (_) {
+      _stopPipelineProgress();
+      if (mounted) {
+        setState(() {
+          _error = '多城走廊生成失败，请稍后再试';
+          _generating = false;
+        });
+      }
     }
   }
 
-  Future<void> _adopt() async {
-    final trip = _buildTrip(_result!);
+  /// 直接进入统一的 TripPreviewPage 体验（消除双套行程结果 UI）
+  Future<void> _openGeneratedResultInPreview(Map<String, dynamic> result) async {
     final provider = context.read<TripProvider>();
-    await provider.createTrip(trip);
+    final trip = _buildTrip(result, reuseId: _activeGeneratedTripId);
+    final exists = _activeGeneratedTripId != null &&
+        provider.trips.any((t) => t.id == _activeGeneratedTripId);
+    if (exists) {
+      await provider.updateTrip(trip);
+    } else {
+      await provider.createTrip(trip);
+      _activeGeneratedTripId = trip.id;
+    }
+    unawaited(provider.autoSync());
+    CraftSfx.play(CraftSoundCue.success);
     if (!mounted) return;
-    Navigator.of(context).pop();
-    await provider.autoSync();
-    if (!mounted) return;
-    Navigator.push(
+
+    final rawStats = result['stats'] is Map
+        ? Map<String, dynamic>.from(result['stats'] as Map)
+        : const <String, dynamic>{};
+    final suggestions = (rawStats['suggestions'] as List? ?? const [])
+        .whereType<Map>()
+        .map((e) => Map<String, dynamic>.from(e))
+        .toList();
+    final warnings = (result['warnings'] as List? ?? const [])
+        .map((e) => e.toString())
+        .where((s) => s.isNotEmpty)
+        .toList();
+
+    final action = await Navigator.push<String>(
       context,
-      MaterialPageRoute(builder: (_) => TripPreviewPage(trip: trip)),
+      MaterialPageRoute<String>(
+        builder: (_) => TripPreviewPage(
+          trip: trip,
+          initialSuggestions: suggestions.isEmpty ? null : suggestions,
+          initialWarnings: warnings.isEmpty ? null : warnings,
+          onBackToAdjustParams: () => Navigator.of(context).pop('adjust'),
+        ),
+      ),
     );
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('已采纳 AI 行程，可在时间线中随时调整并一键重算')),
-    );
+    if (!mounted) return;
+    if (action != 'adjust') {
+      Navigator.of(context).maybePop();
+    }
   }
 
   String? _costString(dynamic raw) {
@@ -623,7 +667,7 @@ class _AiPlanPageState extends State<AiPlanPage> {
     return null;
   }
 
-  Trip _buildTrip(Map<String, dynamic> result) {
+  Trip _buildTrip(Map<String, dynamic> result, {String? reuseId}) {
     final tripData = Map<String, dynamic>.from(result['trip'] as Map);
     final now = DateTime.now();
 
@@ -687,45 +731,6 @@ class _AiPlanPageState extends State<AiPlanPage> {
       );
     }).toList();
 
-    // 若用户在预览页勾选了「加回被收紧的候选景点」，将其加回到对应城市所在天（插在当晚酒店之前）
-    if (_restoredSuggestionIndices.isNotEmpty && rawStats is Map) {
-      final suggestions = (rawStats['suggestions'] as List? ?? const []);
-      for (final idx in _restoredSuggestionIndices) {
-        if (idx < 0 || idx >= suggestions.length) continue;
-        final rawSug = suggestions[idx];
-        if (rawSug is! Map) continue;
-        final sug = Map<String, dynamic>.from(rawSug);
-        final sugCity = (sug['city'] ?? '').toString();
-        final restoredLoc = Location(
-          name: (sug['name'] ?? '').toString(),
-          address: (sug['address'] ?? '').toString(),
-          latitude: (sug['lat'] as num?)?.toDouble() ?? (sug['latitude'] as num?)?.toDouble(),
-          longitude: (sug['lng'] as num?)?.toDouble() ?? (sug['longitude'] as num?)?.toDouble(),
-          city: sugCity.isEmpty ? null : sugCity,
-          type: LocationType.attraction,
-          stayMinutes: 90,
-          rating: (sug['rating'] as num?)?.toDouble(),
-          experienceNote: '已从收紧候选中手动加回，建议点顶栏「重算」校准时间链',
-        );
-
-        TripDay targetDay = days.first;
-        if (sugCity.isNotEmpty) {
-          for (final d in days) {
-            if (d.locations.any((l) => (l.city ?? '').contains(sugCity) || sugCity.contains(l.city ?? '__'))) {
-              targetDay = d;
-              break;
-            }
-          }
-        }
-        final hotelIdx = targetDay.locations.lastIndexWhere((l) => l.type == LocationType.hotel);
-        if (hotelIdx >= 0) {
-          targetDay.locations.insert(hotelIdx, restoredLoc);
-        } else {
-          targetDay.locations.add(restoredLoc);
-        }
-      }
-    }
-
     // 若有通用导入经验但未命中具体景点名，挂在首日首站 experienceNote 供随时查阅
     if (_importedExperienceNotes.isNotEmpty && days.isNotEmpty && days.first.locations.isNotEmpty) {
       final unmatched = _importedExperienceNotes
@@ -741,6 +746,7 @@ class _AiPlanPageState extends State<AiPlanPage> {
     }
 
     return Trip(
+      id: reuseId,
       name: tripData['name'] ?? 'AI 生成行程',
       startDate: DateTime.parse(tripData['startDate'] as String),
       endDate: DateTime.parse(tripData['endDate'] as String),
@@ -779,7 +785,7 @@ class _AiPlanPageState extends State<AiPlanPage> {
           child: Divider(height: 1, color: OctopusColors.cardLine),
         ),
         actions: [
-          if (_result == null && !_generating)
+          if (!_generating)
             Padding(
               padding: const EdgeInsets.only(right: 12),
               child: TextButton.icon(
@@ -798,11 +804,7 @@ class _AiPlanPageState extends State<AiPlanPage> {
             ),
         ],
       ),
-      body: _generating
-          ? _buildGeneratingPipelineView()
-          : _result != null
-              ? _buildResultView(_result!)
-              : _buildFormView(),
+      body: _generating ? _buildGeneratingPipelineView() : _buildFormView(),
     );
   }
 
@@ -1616,515 +1618,6 @@ class _AiPlanPageState extends State<AiPlanPage> {
           ),
         ],
       ],
-    );
-  }
-
-  Widget _buildResultView(Map<String, dynamic> result) {
-    final trip = Map<String, dynamic>.from(result['trip'] as Map);
-    final days = trip['days'] as List;
-    final warnings = (result['warnings'] as List? ?? []).cast<String>();
-    final rawStats = result['stats'] is Map
-        ? Map<String, dynamic>.from(result['stats'] as Map)
-        : <String, dynamic>{};
-    final source = (rawStats['source'] ?? 'rule').toString();
-    final legs = (rawStats['legs'] as List? ?? const []).whereType<Map>().toList();
-    final suggestions = (rawStats['suggestions'] as List? ?? const []).whereType<Map>().toList();
-    final rawCost = rawStats['cost'] is Map
-        ? TripCost.fromJson(Map<String, dynamic>.from(rawStats['cost'] as Map))
-        : null;
-
-    return Column(
-      children: [
-        Expanded(
-          child: ListView(
-            padding: const EdgeInsets.all(16),
-            children: [
-              // 顶部行程概览卡（章鱼紫渐变）
-              Container(
-                padding: const EdgeInsets.all(16),
-                decoration: BoxDecoration(
-                  gradient: const LinearGradient(
-                    colors: [OctopusColors.primary, OctopusColors.primaryDeep],
-                  ),
-                  borderRadius: BorderRadius.circular(18),
-                  boxShadow: [
-                    BoxShadow(
-                      color: OctopusColors.primary.withValues(alpha: 0.25),
-                      blurRadius: 14,
-                      offset: const Offset(0, 5),
-                    ),
-                  ],
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Text(
-                            trip['name'] as String,
-                            style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w800, color: Colors.white),
-                          ),
-                        ),
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
-                          decoration: BoxDecoration(
-                            color: Colors.white.withValues(alpha: 0.2),
-                            borderRadius: BorderRadius.circular(999),
-                          ),
-                          child: Text(
-                            source == 'rule' ? '规则精算' : 'AI 编排+实测',
-                            style: const TextStyle(fontSize: 11, color: Colors.white, fontWeight: FontWeight.w700),
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 6),
-                    Text(
-                      '${trip['startDate']} · ${days.length}天 · $_adults大${_children > 0 ? '$_children小' : ''}',
-                      style: TextStyle(fontSize: 14, color: Colors.white.withValues(alpha: 0.92), fontWeight: FontWeight.w500),
-                    ),
-                  ],
-                ),
-              ),
-
-              if (legs.isNotEmpty) ...[
-                const SizedBox(height: 12),
-                Container(
-                  padding: const EdgeInsets.all(14),
-                  decoration: BoxDecoration(
-                    color: Colors.white,
-                    borderRadius: BorderRadius.circular(16),
-                    border: Border.all(color: OctopusColors.cardLine),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const Text('🛣️ 多城走廊路段概览', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w800, color: OctopusColors.ink)),
-                      const SizedBox(height: 6),
-                      ...legs.map((l) {
-                        final km = (l['km'] as num?)?.round() ?? 0;
-                        final mins = (l['minutes'] as num?)?.round() ?? 0;
-                        final hrs = (mins / 60).toStringAsFixed(1);
-                        return Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 2),
-                          child: Text(
-                            '${l['from']} → ${l['to']} · 约 ${km}km / $hrs小时${l['isReturn'] == true ? '（返程）' : ''}',
-                            style: const TextStyle(fontSize: 12, color: OctopusColors.sub),
-                          ),
-                        );
-                      }),
-                    ],
-                  ),
-                ),
-              ],
-
-              if (rawCost != null && !rawCost.isEmpty) ...[
-                const SizedBox(height: 10),
-                Container(
-                  padding: const EdgeInsets.all(14),
-                  decoration: BoxDecoration(
-                    color: OctopusColors.primarySoft,
-                    borderRadius: BorderRadius.circular(16),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          const Icon(Icons.local_gas_station_rounded, size: 16, color: OctopusColors.primaryInk),
-                          const SizedBox(width: 6),
-                          const Text('大交通/路费粗估', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: OctopusColors.primaryInk)),
-                          const Spacer(),
-                          Text('¥${rawCost.total}', style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w800, color: OctopusColors.primaryInk)),
-                        ],
-                      ),
-                      if (rawCost.note != null) ...[
-                        const SizedBox(height: 4),
-                        Text(rawCost.note!, style: const TextStyle(fontSize: 11, color: OctopusColors.sub)),
-                      ],
-                    ],
-                  ),
-                ),
-              ],
-
-              const SizedBox(height: 14),
-              ...days.map((d) {
-                final day = Map<String, dynamic>.from(d as Map);
-                final locations = (day['locations'] as List).cast<Map<dynamic, dynamic>>();
-                return Container(
-                  margin: const EdgeInsets.only(bottom: 12),
-                  decoration: BoxDecoration(
-                    color: Colors.white,
-                    borderRadius: BorderRadius.circular(16),
-                    border: Border.all(color: OctopusColors.cardLine),
-                    boxShadow: AppColors.cardShadow,
-                  ),
-                  child: Theme(
-                    data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
-                    child: ExpansionTile(
-                      initiallyExpanded: true,
-                      tilePadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 2),
-                      title: Row(
-                        children: [
-                          Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
-                            decoration: BoxDecoration(
-                              color: OctopusColors.primarySoft,
-                              borderRadius: BorderRadius.circular(999),
-                            ),
-                            child: Text(
-                              'Day ${day['dayNumber']}',
-                              style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: OctopusColors.primaryInk),
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Text(
-                              '${day['date']} · ${locations.length}站',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5, color: OctopusColors.ink),
-                            ),
-                          ),
-                          InkWell(
-                            borderRadius: BorderRadius.circular(999),
-                            onTap: () => _addStopInResultDay(day),
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                              decoration: BoxDecoration(
-                                color: const Color(0xFFEAF9F2),
-                                borderRadius: BorderRadius.circular(999),
-                              ),
-                              child: const Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Icon(Icons.add_rounded, size: 14, color: Color(0xFF1B8F5E)),
-                                  Text(
-                                    '加点',
-                                    style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: Color(0xFF1B8F5E)),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                      children: List.generate(locations.length, (locIdx) {
-                        final loc = Map<String, dynamic>.from(locations[locIdx]);
-                        final isMeal = loc['mealFor'] != null || loc['type'] == 'restaurant';
-                        final isHotel = loc['type'] == 'hotel';
-                        final isHub = loc['type'] == 'transport' || loc['hubKind'] != null;
-                        final isHome = loc['type'] == 'home';
-                        final isMirror = loc['boundaryRole'] == 'dayStart' || loc['boundaryRole'] == 'tripEnd';
-                        final canEditPoint = !isHub && !isHome && !isMirror;
-                        final tr = loc['transport'] is Map ? Map<String, dynamic>.from(loc['transport'] as Map) : null;
-                        final isIntercity = tr?['scope'] == 'intercity';
-                        final stayNote = loc['stayNote']?.toString() ?? '';
-                        return ListTile(
-                          dense: true,
-                          leading: Container(
-                            width: 32,
-                            height: 32,
-                            decoration: BoxDecoration(
-                              color: isHub
-                                  ? const Color(0xFFFFEFF1)
-                                  : isHotel
-                                      ? const Color(0xFFEAF9F2)
-                                      : isMeal
-                                          ? const Color(0xFFFFF4EA)
-                                          : OctopusColors.primarySoft,
-                              borderRadius: BorderRadius.circular(10),
-                            ),
-                            child: Icon(
-                              isHub
-                                  ? Icons.flight_rounded
-                                  : isHome
-                                      ? Icons.home_rounded
-                                      : isHotel
-                                          ? Icons.hotel_rounded
-                                          : isMeal
-                                              ? Icons.restaurant_rounded
-                                              : Icons.place_rounded,
-                              size: 17,
-                              color: isHub
-                                  ? OctopusColors.cardRed
-                                  : isHotel
-                                      ? OctopusColors.cardGreen
-                                      : isMeal
-                                          ? OctopusColors.cardOrange
-                                          : OctopusColors.primary,
-                            ),
-                          ),
-                          title: Text(
-                            '${loc['name'] ?? ''}${stayNote.isNotEmpty ? ' · $stayNote' : ''}',
-                            style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: OctopusColors.ink),
-                          ),
-                          subtitle: Text(
-                            '${loc['arrivalTime'] ?? ''} – ${loc['leaveTime'] ?? ''}'
-                            '${isIntercity && tr?['departureTime'] != null ? ' · 跨城 ${tr?['departureTime']}→${tr?['arrivalTime']}' : ''}',
-                            style: CraftTypography.tabular(fontSize: 12.5, fontWeight: FontWeight.w500, color: OctopusColors.sub),
-                          ),
-                          trailing: canEditPoint
-                              ? Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    IconButton(
-                                      tooltip: '换地点',
-                                      visualDensity: VisualDensity.compact,
-                                      icon: const Icon(Icons.find_replace_rounded, size: 18, color: OctopusColors.primaryInk),
-                                      onPressed: () => _replaceStopInResultDay(day, locIdx),
-                                    ),
-                                    IconButton(
-                                      tooltip: '删除',
-                                      visualDensity: VisualDensity.compact,
-                                      icon: const Icon(Icons.close_rounded, size: 18, color: OctopusColors.sub),
-                                      onPressed: () => _removeStopInResultDay(day, locIdx),
-                                    ),
-                                  ],
-                                )
-                              : null,
-                        );
-                      }),
-                    ),
-                  ),
-                );
-              }),
-
-              if (suggestions.isNotEmpty) ...[
-                Container(
-                  margin: const EdgeInsets.only(bottom: 12),
-                  padding: const EdgeInsets.all(14),
-                  decoration: BoxDecoration(
-                    color: Colors.white,
-                    borderRadius: BorderRadius.circular(16),
-                    border: Border.all(color: OctopusColors.cardLine),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const Text(
-                        '📌 暂未排入的备选景点（点击可加回）',
-                        style: TextStyle(fontSize: 13, fontWeight: FontWeight.w800, color: OctopusColors.ink),
-                      ),
-                      const SizedBox(height: 8),
-                      Wrap(
-                        spacing: 8,
-                        runSpacing: 8,
-                        children: [
-                          for (var i = 0; i < suggestions.length; i++)
-                            FilterChip(
-                              selected: _restoredSuggestionIndices.contains(i),
-                              selectedColor: OctopusColors.primarySoft,
-                              checkmarkColor: OctopusColors.primary,
-                              label: Text(
-                                '${suggestions[i]['city'] != null ? '${suggestions[i]['city']}·' : ''}${suggestions[i]['name'] ?? ''}',
-                                style: const TextStyle(fontSize: 12),
-                              ),
-                              onSelected: (sel) => setState(() {
-                                if (sel) {
-                                  _restoredSuggestionIndices.add(i);
-                                } else {
-                                  _restoredSuggestionIndices.remove(i);
-                                }
-                              }),
-                            ),
-                        ],
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-
-              if (warnings.isNotEmpty)
-                SpatialAccordion(
-                  initiallyExpanded: false,
-                  header: Text(
-                    '行程说明（${warnings.length} 条）',
-                    style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14.5, color: OctopusColors.ink),
-                  ),
-                  body: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: warnings
-                        .map((w) => Padding(
-                              padding: const EdgeInsets.symmetric(vertical: 4),
-                              child: Text(w, style: const TextStyle(fontSize: 13.5, height: 1.45, color: OctopusColors.sub)),
-                            ))
-                        .toList(),
-                  ),
-                ),
-              const SizedBox(height: 8),
-            ],
-          ),
-        ),
-        Container(
-          padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
-          decoration: const BoxDecoration(
-            color: Colors.white,
-            border: Border(top: BorderSide(color: OctopusColors.cardLine)),
-          ),
-          child: SafeArea(
-            top: false,
-            child: Row(
-              children: [
-                Expanded(
-                  child: OutlinedButton(
-                    onPressed: () => setState(() => _result = null),
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: OctopusColors.primaryInk,
-                      side: const BorderSide(color: Color(0xFFC9C2FA), width: 1.4),
-                      padding: const EdgeInsets.symmetric(vertical: 14),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(999)),
-                    ),
-                    child: const Text('调整参数', style: TextStyle(fontWeight: FontWeight.w700)),
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  flex: 2,
-                  child: ElevatedButton.icon(
-                    onPressed: _adopt,
-                    icon: const Icon(Icons.check_rounded, size: 18),
-                    label: const Text('采纳并进入行程管家', style: TextStyle(fontWeight: FontWeight.w800)),
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: OctopusColors.primary,
-                      foregroundColor: Colors.white,
-                      elevation: 0,
-                      padding: const EdgeInsets.symmetric(vertical: 14),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(999)),
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-      ],
-    );
-  }
-
-  String? _inferResultDayCity(Map<String, dynamic> day) {
-    final locs = (day['locations'] as List? ?? const []);
-    for (final raw in locs) {
-      if (raw is Map && raw['type'] != 'home' && raw['type'] != 'transport') {
-        final c = (raw['city'] ?? '').toString().trim();
-        if (c.isNotEmpty) return c;
-      }
-    }
-    final fallback = _cityController.text.trim();
-    return fallback.isNotEmpty ? fallback : null;
-  }
-
-  Map<String, dynamic> _locationToResultMap(Location loc) => {
-        'name': loc.name,
-        'address': loc.address,
-        'latitude': loc.latitude,
-        'longitude': loc.longitude,
-        'city': loc.city,
-        'district': loc.district,
-        'type': loc.type.name,
-        'hubKind': loc.hubKind,
-        'stayMinutes': loc.stayMinutes ?? 90,
-        'transportMinutes': 20,
-        'transport': {
-          'type': _tripMode == TripMode.pureDrive ? 'selfDrive' : 'transit',
-          'scope': 'intraCity',
-          'durationMinutes': 20,
-        },
-        'isAutoAdded': false,
-      };
-
-  Future<void> _addStopInResultDay(Map<String, dynamic> day) async {
-    final city = _inferResultDayCity(day);
-    final picked = await Navigator.push<Location>(
-      context,
-      MaterialPageRoute(builder: (_) => LocationSearchPage(initialCity: city, title: '添加到 Day ${day['dayNumber']}')),
-    );
-    if (picked == null || !mounted || _result == null) return;
-    final rawDays = ((_result!['trip'] as Map)['days'] as List);
-    final targetIdx = rawDays.indexWhere((d) => d is Map && d['dayNumber'] == day['dayNumber']);
-    if (targetIdx < 0) return;
-    final targetDay = rawDays[targetIdx] as Map;
-    final list = List<dynamic>.from(targetDay['locations'] as List? ?? const []);
-    // 插在当晚入住酒店或返程出发枢纽/回家终点之前
-    var insertAt = list.length;
-    for (var i = list.length - 1; i >= 0; i--) {
-      final m = list[i] is Map ? list[i] as Map : const {};
-      final isTailAnchor = m['boundaryRole'] == 'nightStay' ||
-          m['boundaryRole'] == 'tripEnd' ||
-          m['type'] == 'home' ||
-          m['type'] == 'hotel' ||
-          m['type'] == 'transport';
-      if (isTailAnchor) {
-        insertAt = i;
-      } else {
-        break;
-      }
-    }
-    list.insert(insertAt, _locationToResultMap(picked));
-    setState(() {
-      targetDay['locations'] = list;
-    });
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text('已添加「${picked.name}」到 Day ${day['dayNumber']}')),
-    );
-  }
-
-  Future<void> _replaceStopInResultDay(Map<String, dynamic> day, int locIdx) async {
-    final city = _inferResultDayCity(day);
-    final picked = await Navigator.push<Location>(
-      context,
-      MaterialPageRoute(builder: (_) => LocationSearchPage(initialCity: city, title: '替换此地点')),
-    );
-    if (picked == null || !mounted || _result == null) return;
-    final rawDays = ((_result!['trip'] as Map)['days'] as List);
-    final targetIdx = rawDays.indexWhere((d) => d is Map && d['dayNumber'] == day['dayNumber']);
-    if (targetIdx < 0) return;
-    final targetDay = rawDays[targetIdx] as Map;
-    final list = List<dynamic>.from(targetDay['locations'] as List? ?? const []);
-    if (locIdx < 0 || locIdx >= list.length) return;
-    final oldMap = list[locIdx] is Map ? Map<String, dynamic>.from(list[locIdx] as Map) : <String, dynamic>{};
-    list[locIdx] = {
-      ..._locationToResultMap(picked),
-      if (oldMap['boundaryRole'] != null) 'boundaryRole': oldMap['boundaryRole'],
-      if (oldMap['arrivalTime'] != null) 'arrivalTime': oldMap['arrivalTime'],
-      if (oldMap['leaveTime'] != null) 'leaveTime': oldMap['leaveTime'],
-    };
-    setState(() {
-      targetDay['locations'] = list;
-    });
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text('已替换为「${picked.name}」')),
-    );
-  }
-
-  void _removeStopInResultDay(Map<String, dynamic> day, int locIdx) {
-    if (_result == null) return;
-    final rawDays = ((_result!['trip'] as Map)['days'] as List);
-    final targetIdx = rawDays.indexWhere((d) => d is Map && d['dayNumber'] == day['dayNumber']);
-    if (targetIdx < 0) return;
-    final targetDay = rawDays[targetIdx] as Map;
-    final list = List<dynamic>.from(targetDay['locations'] as List? ?? const []);
-    if (locIdx < 0 || locIdx >= list.length) return;
-    final removed = list.removeAt(locIdx);
-    final removedName = removed is Map ? (removed['name'] ?? '').toString() : '';
-    setState(() {
-      targetDay['locations'] = list;
-    });
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text('已移除「$removedName」'),
-        action: SnackBarAction(
-          label: '撤销',
-          onPressed: () {
-            if (!mounted) return;
-            setState(() {
-              list.insert(locIdx.clamp(0, list.length), removed);
-              targetDay['locations'] = list;
-            });
-          },
-        ),
-      ),
     );
   }
 
