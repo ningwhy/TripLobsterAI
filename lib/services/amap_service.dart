@@ -12,36 +12,133 @@ class AmapService {
 
   String get _baseUrl => '${AppConfig.serverBaseUrl}/api/amap/v3';
 
-  /// POI 关键字搜索
-  /// https://lbs.amap.com/api/webservice/guide/search/text
-  Future<List<AmapPoi>> searchPoi(String keyword, {String? city}) async {
-    try {
-      final params = {
-        'keywords': keyword,
-        // 不限制类型，返回所有POI
-        'city': city ?? '',
-        'citylimit': city != null ? 'true' : 'false',
-        'output': 'json',
-        'offset': '30',
-        'page': '1',
-        'extensions': 'all',
-      };
+  /// POI 关键字搜索（融合 /v3/place/text 与 /v3/assistant/inputtips，防高德空数组崩溃，正确解析 cityname/adname）
+  Future<List<AmapPoi>> searchPoi(
+    String keyword, {
+    String? city,
+    bool cityLimit = false,
+    bool forHome = false,
+  }) async {
+    final kw = keyword.trim();
+    if (kw.isEmpty) return [];
+    final cleanCity = (city ?? '').trim();
 
-      final uri = Uri.parse('$_baseUrl/place/text').replace(queryParameters: params);
-      final response = await http.get(uri).timeout(_timeout);
-
-      if (response.statusCode == 200) {
-        final data = jsonDecode(response.body);
-        if (data['status'] == '1' && data['pois'] != null) {
-          final pois = data['pois'] as List;
-          return pois.map((p) => AmapPoi.fromJson(p)).toList();
+    final textFuture = () async {
+      try {
+        final params = <String, String>{
+          'keywords': kw,
+          'city': cleanCity,
+          'citylimit': (cityLimit && cleanCity.isNotEmpty) ? 'true' : 'false',
+          'output': 'json',
+          'offset': '30',
+          'page': '1',
+          'extensions': 'all',
+        };
+        final uri = Uri.parse('$_baseUrl/place/text').replace(queryParameters: params);
+        final response = await http.get(uri).timeout(_timeout);
+        if (response.statusCode == 200) {
+          final data = jsonDecode(utf8.decode(response.bodyBytes));
+          if (data is Map && data['status'] == '1' && data['pois'] is List) {
+            final list = <AmapPoi>[];
+            for (final raw in data['pois'] as List) {
+              if (raw is! Map) continue;
+              try {
+                final poi = AmapPoi.fromJson(Map<String, dynamic>.from(raw));
+                if (poi.name.isNotEmpty && poi.lat != null && poi.lng != null) {
+                  list.add(poi);
+                }
+              } catch (e) {
+                debugPrint('单条 POI 解析跳过: $e');
+              }
+            }
+            return (ok: true, items: list);
+          }
         }
+        return (ok: false, items: const <AmapPoi>[]);
+      } catch (e) {
+        debugPrint('place/text 搜索失败: $e');
+        return (ok: false, items: const <AmapPoi>[]);
       }
-      return [];
-    } catch (e) {
-      debugPrint('搜索失败: $e');
-      return [];
+    }();
+
+    final tipsFuture = () async {
+      try {
+        final params = <String, String>{
+          'keywords': kw,
+          'city': cleanCity,
+          'citylimit': (cityLimit && cleanCity.isNotEmpty) ? 'true' : 'false',
+          'datatype': 'all',
+        };
+        final uri = Uri.parse('$_baseUrl/assistant/inputtips').replace(queryParameters: params);
+        final response = await http.get(uri).timeout(_timeout);
+        if (response.statusCode == 200) {
+          final data = jsonDecode(utf8.decode(response.bodyBytes));
+          if (data is Map && data['status'] == '1' && data['tips'] is List) {
+            final list = <AmapPoi>[];
+            for (final raw in data['tips'] as List) {
+              if (raw is! Map) continue;
+              try {
+                final poi = AmapPoi.fromInputTip(Map<String, dynamic>.from(raw));
+                if (poi != null && poi.name.isNotEmpty && poi.lat != null && poi.lng != null) {
+                  list.add(poi);
+                }
+              } catch (e) {
+                debugPrint('单条 inputtip 解析跳过: $e');
+              }
+            }
+            return (ok: true, items: list);
+          }
+        }
+        return (ok: false, items: const <AmapPoi>[]);
+      } catch (e) {
+        debugPrint('inputtips 搜索失败: $e');
+        return (ok: false, items: const <AmapPoi>[]);
+      }
+    }();
+
+    final results = await Future.wait([textFuture, tipsFuture]);
+    final textRes = results[0];
+    final tipsRes = results[1];
+
+    if (!textRes.ok && !tipsRes.ok) {
+      throw Exception('网络连接失败，请检查网络后重试');
     }
+
+    final merged = <AmapPoi>[];
+    final seenIds = <String>{};
+    final seenKeys = <String>{};
+
+    void addUnique(AmapPoi p) {
+      final id = p.id.trim();
+      final key = '${p.name}|${p.lat!.toStringAsFixed(3)}|${p.lng!.toStringAsFixed(3)}';
+      if (id.isNotEmpty && seenIds.contains(id)) return;
+      if (seenKeys.contains(key)) return;
+      if (id.isNotEmpty) seenIds.add(id);
+      seenKeys.add(key);
+      merged.add(p);
+    }
+
+    // 设家时：把小区/楼宇/门牌精确匹配的 inputtips 也提前融入
+    if (forHome) {
+      for (final p in tipsRes.items) {
+        if (p.name.contains(kw)) addUnique(p);
+      }
+      for (final p in textRes.items) {
+        addUnique(p);
+      }
+      for (final p in tipsRes.items) {
+        addUnique(p);
+      }
+    } else {
+      for (final p in textRes.items) {
+        addUnique(p);
+      }
+      for (final p in tipsRes.items) {
+        addUnique(p);
+      }
+    }
+
+    return merged;
   }
 
   /// 获取 POI 详情
@@ -245,24 +342,103 @@ class AmapPoi {
     this.lng,
   });
 
-  factory AmapPoi.fromJson(Map<String, dynamic> json) {
-    double? lat;
-    double? lng;
-    if (json['location'] != null && json['location'].contains(',')) {
-      final parts = json['location'].split(',');
-      lng = double.tryParse(parts[0]);
-      lat = double.tryParse(parts[1]);
+  static String _str(dynamic v) {
+    if (v is String) return v.trim();
+    if (v is num) return v.toString();
+    return '';
+  }
+
+  static String _cleanCityName(String raw) {
+    var t = raw.trim();
+    if (t.endsWith('特别行政区')) return t.substring(0, t.length - 5);
+    if (t.endsWith('市') && t.length > 2) return t.substring(0, t.length - 1);
+    return t;
+  }
+
+  static (String city, String district) _extractCityAndDistrict(Map<String, dynamic> json) {
+    String firstNonEmpty(List<String> list) {
+      for (final s in list) {
+        if (s.isNotEmpty) return s;
+      }
+      return '';
     }
 
+    var rawCity = firstNonEmpty([
+      _str(json['city']),
+      _str(json['cityname']),
+      _str(json['pname']),
+    ]);
+    var rawDistrict = firstNonEmpty([
+      _str(json['district']),
+      _str(json['adname']),
+    ]);
+
+    // inputtips 接口经常把「北京市朝阳区」合并放在 district 字段里
+    if (rawCity.isEmpty && rawDistrict.isNotEmpty) {
+      final m = RegExp(r'^(.+?(?:市|自治州|地区|特别行政区))(.*)$').firstMatch(rawDistrict);
+      if (m != null) {
+        rawCity = (m.group(1) ?? '').trim();
+        rawDistrict = (m.group(2) ?? '').trim();
+      }
+    }
+
+    return (_cleanCityName(rawCity), rawDistrict);
+  }
+
+  static (double? lat, double? lng, String rawLoc) _parseLocation(Map<String, dynamic> json) {
+    var locStr = _str(json['location']);
+    if (!locStr.contains(',')) {
+      locStr = _str(json['entr_location']);
+    }
+    if (!locStr.contains(',')) return (null, null, '');
+    final parts = locStr.split(',');
+    if (parts.length < 2) return (null, null, locStr);
+    final lng = double.tryParse(parts[0].trim());
+    final lat = double.tryParse(parts[1].trim());
+    if (lng == null || lat == null || !lng.isFinite || !lat.isFinite) {
+      return (null, null, locStr);
+    }
+    return (lat, lng, locStr);
+  }
+
+  factory AmapPoi.fromJson(Map<String, dynamic> json) {
+    final (lat, lng, locStr) = _parseLocation(json);
+    final (city, district) = _extractCityAndDistrict(json);
+
     return AmapPoi(
-      id: json['id'] ?? '',
-      name: json['name'] ?? '',
-      type: json['type'] ?? '',
-      typecode: json['typecode'] ?? '',
-      address: json['address'] ?? '',
-      location: json['location'] ?? '',
-      city: json['city'] ?? '',
-      district: json['district'] ?? '',
+      id: _str(json['id']),
+      name: _str(json['name']),
+      type: _str(json['type']),
+      typecode: _str(json['typecode']),
+      address: _str(json['address']),
+      location: locStr,
+      city: city,
+      district: district,
+      lat: lat,
+      lng: lng,
+    );
+  }
+
+  /// 解析高德 /v3/assistant/inputtips 单条结果
+  static AmapPoi? fromInputTip(Map<String, dynamic> json) {
+    final (lat, lng, locStr) = _parseLocation(json);
+    if (lat == null || lng == null) return null;
+    final name = _str(json['name']);
+    if (name.isEmpty) return null;
+    final (city, district) = _extractCityAndDistrict(json);
+    final addrRaw = _str(json['address']);
+    final address = addrRaw.isNotEmpty
+        ? addrRaw
+        : [city, district].where((s) => s.isNotEmpty).join('');
+    return AmapPoi(
+      id: _str(json['id']),
+      name: name,
+      type: _str(json['type']),
+      typecode: _str(json['typecode']),
+      address: address,
+      location: locStr,
+      city: city,
+      district: district,
       lat: lat,
       lng: lng,
     );
@@ -429,15 +605,27 @@ class AmapReGeocode {
   });
 
   factory AmapReGeocode.fromJson(Map<String, dynamic> json) {
-    final address = json['addressComponent'] ?? {};
+    final rawAddr = json['addressComponent'];
+    final address = rawAddr is Map ? Map<String, dynamic>.from(rawAddr) : const <String, dynamic>{};
+    String str(dynamic v) => v is String ? v.trim() : (v is num ? v.toString() : '');
+    final province = str(address['province']);
+    var city = str(address['city']);
+    if (city.isEmpty) city = province;
+    if (city.endsWith('市') && city.length > 2) {
+      city = city.substring(0, city.length - 1);
+    } else if (city.endsWith('特别行政区')) {
+      city = city.substring(0, city.length - 5);
+    }
+    final streetNum = address['streetNumber'];
+    final streetMap = streetNum is Map ? Map<String, dynamic>.from(streetNum) : const <String, dynamic>{};
     return AmapReGeocode(
-      province: address['province'] ?? '',
-      city: address['city'] ?? '',
-      district: address['district'] ?? '',
-      township: address['township'] ?? '',
-      street: address['street'] ?? '',
-      number: address['number'] ?? '',
-      description: json['formatted_address'] ?? '',
+      province: province,
+      city: city,
+      district: str(address['district']),
+      township: str(address['township']),
+      street: str(address['street']).isNotEmpty ? str(address['street']) : str(streetMap['street']),
+      number: str(address['number']).isNotEmpty ? str(address['number']) : str(streetMap['number']),
+      description: str(json['formatted_address']),
     );
   }
 

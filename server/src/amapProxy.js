@@ -8,6 +8,7 @@ const ALLOWED = new Set([
   '/v3/place/text',
   '/v3/place/around',
   '/v3/place/detail',
+  '/v3/assistant/inputtips',
   '/v3/direction/driving',
   '/v3/direction/transit/integrated',
   '/v3/direction/walking',
@@ -59,7 +60,7 @@ async function amapCallInternal(path, params) {
   }
   q.set('key', key);
   const url = `${AMAP_BASE}${path}?${q.toString()}`;
-  const cacheable = path.includes('/place/') || path.includes('/geocode/') || path.includes('/direction/');
+  const cacheable = path.includes('/place/') || path.includes('/assistant/') || path.includes('/geocode/') || path.includes('/direction/');
   const ck = path + '?' + q.toString().replace(/key=[^&]+/, 'key=*');
   if (cacheable) {
     const hit = cache.get(ck);

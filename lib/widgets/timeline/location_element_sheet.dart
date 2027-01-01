@@ -30,6 +30,11 @@ class LocationElementSheet extends StatefulWidget {
   final VoidCallback? onSwitchHotel;
   final VoidCallback onOpenDayGuide;
   final VoidCallback onOpenPhotos;
+  final VoidCallback? onReplace;
+  final VoidCallback? onRename;
+  final VoidCallback? onMoveUp;
+  final VoidCallback? onMoveDown;
+  final VoidCallback? onEditHome;
   final String? linkedTransportLabel;
   final VoidCallback? onEditLinkedTransport;
   final VoidCallback? onClearActualTiming;
@@ -49,6 +54,11 @@ class LocationElementSheet extends StatefulWidget {
     this.onSwitchHotel,
     required this.onOpenDayGuide,
     required this.onOpenPhotos,
+    this.onReplace,
+    this.onRename,
+    this.onMoveUp,
+    this.onMoveDown,
+    this.onEditHome,
     this.linkedTransportLabel,
     this.onEditLinkedTransport,
     this.onClearActualTiming,
@@ -261,32 +271,76 @@ class _LocationElementSheetState extends State<LocationElementSheet> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2.5),
-                decoration: BoxDecoration(
-                  color: _categoryColor.withValues(alpha: 0.12),
-                  borderRadius: BorderRadius.circular(6),
-                ),
-                child: Text(
-                  _categoryLabel,
-                  style: TextStyle(
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.w700,
-                    color: _categoryColor,
+              Row(
+                children: [
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2.5),
+                    decoration: BoxDecoration(
+                      color: _categoryColor.withValues(alpha: 0.12),
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: Text(
+                      _categoryLabel,
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w700,
+                        color: _categoryColor,
+                      ),
+                    ),
                   ),
-                ),
+                  if (_loc.fixed && !_loc.isBoundaryMirror) ...[
+                    const SizedBox(width: 6),
+                    InkWell(
+                      borderRadius: BorderRadius.circular(6),
+                      onTap: () {
+                        setState(() => _loc.fixed = false);
+                        widget.onSaveChanged();
+                      },
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2.5),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFEAF9F2),
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: const Text(
+                          '📌 必去 · 点此解锁',
+                          style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: Color(0xFF1B8F5E)),
+                        ),
+                      ),
+                    ),
+                  ],
+                ],
               ),
               const SizedBox(height: 6),
-              Text(
-                _loc.name,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                  fontSize: 19,
-                  fontWeight: FontWeight.w800,
-                  color: CraftPalette.ink,
-                  height: 1.25,
-                ),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  Flexible(
+                    child: Text(
+                      _loc.name,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 19,
+                        fontWeight: FontWeight.w800,
+                        color: CraftPalette.ink,
+                        height: 1.25,
+                      ),
+                    ),
+                  ),
+                  if (widget.onRename != null && !_loc.isBoundaryMirror)
+                    IconButton(
+                      tooltip: '修改名称',
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.only(left: 4),
+                      constraints: const BoxConstraints(),
+                      icon: const Icon(Icons.edit_rounded, size: 17, color: CraftPalette.inkSub),
+                      onPressed: () {
+                        Navigator.pop(context);
+                        widget.onRename!();
+                      },
+                    ),
+                ],
               ),
               if (meta.isNotEmpty) ...[
                 const SizedBox(height: 4),
@@ -369,6 +423,24 @@ class _LocationElementSheetState extends State<LocationElementSheet> {
           ),
         ),
         const SizedBox(height: 14),
+        if (_loc.type == LocationType.home && widget.onEditHome != null) ...[
+          ElevatedButton.icon(
+            onPressed: () {
+              Navigator.pop(context);
+              widget.onEditHome!();
+            },
+            icon: const Icon(Icons.home_rounded, size: 18),
+            label: const Text('设置 / 修改家的地址', style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w700)),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: OctopusColors.primary,
+              foregroundColor: Colors.white,
+              elevation: 0,
+              padding: const EdgeInsets.symmetric(vertical: 13),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+            ),
+          ),
+          const SizedBox(height: 10),
+        ],
         Row(
           children: [
             Expanded(child: _primaryNavButton()),
@@ -589,13 +661,30 @@ class _LocationElementSheetState extends State<LocationElementSheet> {
         const SizedBox(height: 12),
         const Divider(height: 1, color: CraftPalette.hairline),
         const SizedBox(height: 6),
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+        Wrap(
+          alignment: WrapAlignment.spaceEvenly,
+          spacing: 4,
+          runSpacing: 2,
           children: [
+            if (widget.onReplace != null)
+              _footerAction(Icons.find_replace_rounded, '换地点', OctopusColors.primaryInk, () {
+                Navigator.pop(context);
+                widget.onReplace!();
+              }),
             _footerAction(Icons.timelapse_rounded, '调停留', CraftPalette.ink, () {
               Navigator.pop(context);
               widget.onEditStay();
             }),
+            if (widget.onMoveUp != null)
+              _footerAction(Icons.arrow_upward_rounded, '上移', CraftPalette.ink, () {
+                Navigator.pop(context);
+                widget.onMoveUp!();
+              }),
+            if (widget.onMoveDown != null)
+              _footerAction(Icons.arrow_downward_rounded, '下移', CraftPalette.ink, () {
+                Navigator.pop(context);
+                widget.onMoveDown!();
+              }),
             _footerAction(Icons.swap_horiz_rounded, '移到他日', CraftPalette.ink, () {
               Navigator.pop(context);
               widget.onMoveDay();
@@ -812,9 +901,21 @@ class _LocationElementSheetState extends State<LocationElementSheet> {
         const SizedBox(height: 12),
         const Divider(height: 1, color: CraftPalette.hairline),
         const SizedBox(height: 6),
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+        Wrap(
+          alignment: WrapAlignment.spaceEvenly,
+          spacing: 4,
+          runSpacing: 2,
           children: [
+            if (widget.onReplace != null)
+              _footerAction(
+                Icons.find_replace_rounded,
+                isHotel ? '搜酒店' : '换地点',
+                OctopusColors.primaryInk,
+                () {
+                  Navigator.pop(context);
+                  widget.onReplace!();
+                },
+              ),
             if (!isHotel)
               _footerAction(Icons.timelapse_rounded, '调停留', CraftPalette.ink, () {
                 Navigator.pop(context);
@@ -824,6 +925,16 @@ class _LocationElementSheetState extends State<LocationElementSheet> {
               _footerAction(Icons.swap_calls_rounded, '换酒店', CraftPalette.ink, () {
                 Navigator.pop(context);
                 widget.onSwitchHotel!();
+              }),
+            if (widget.onMoveUp != null)
+              _footerAction(Icons.arrow_upward_rounded, '上移', CraftPalette.ink, () {
+                Navigator.pop(context);
+                widget.onMoveUp!();
+              }),
+            if (widget.onMoveDown != null)
+              _footerAction(Icons.arrow_downward_rounded, '下移', CraftPalette.ink, () {
+                Navigator.pop(context);
+                widget.onMoveDown!();
               }),
             _footerAction(Icons.swap_horiz_rounded, '移到他日', CraftPalette.ink, () {
               Navigator.pop(context);

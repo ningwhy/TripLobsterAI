@@ -457,9 +457,9 @@ class _AiPlanPageState extends State<AiPlanPage> {
       _startPipelineProgress();
       try {
         final originText = _originController.text.trim();
-        final fromCity = originText.isNotEmpty ? originText : provider.homeLocation?.city;
         final home = provider.homeLocation;
-        final homeCity = (home?.city ?? '').replaceAll(RegExp(r'(市|地区|自治州)$'), '').trim();
+        final fromCity = originText.isNotEmpty ? originText : (home?.displayCity.isNotEmpty == true ? home!.displayCity : null);
+        final homeCity = (home?.displayCity ?? '').trim();
         final fromClean = (fromCity ?? '').replaceAll(RegExp(r'(市|地区|自治州)$'), '').trim();
         final passHome = home != null && (fromClean.isEmpty || homeCity == fromClean);
         final result = await ApiClient.generatePlan(
@@ -500,7 +500,7 @@ class _AiPlanPageState extends State<AiPlanPage> {
     }
     final origin = _originController.text.trim().isNotEmpty
         ? _originController.text.trim()
-        : (provider.homeLocation?.city ?? '').trim();
+        : (provider.homeLocation?.displayCity ?? '').trim();
     if (origin.isEmpty) {
       setState(() => _error = '多城走廊模式请填写出发城市（或先设置家的位置）');
       return;
@@ -1150,7 +1150,7 @@ class _AiPlanPageState extends State<AiPlanPage> {
         _sectionCard(
           title: '城市与日期',
           icon: Icons.flight_takeoff_rounded,
-          trailing: !_isCorridorMode ? _homeQuickChip() : null,
+          trailing: _homeQuickChip(),
           child: Column(
             children: [
               if (!_isCorridorMode) ...[
@@ -1479,14 +1479,21 @@ class _AiPlanPageState extends State<AiPlanPage> {
   Widget _homeQuickChip() {
     return Consumer<TripProvider>(
       builder: (context, provider, _) {
+        final home = provider.homeLocation;
+        final hasHome = home != null && home.displayLabel.isNotEmpty;
         return GestureDetector(
           onTap: () async {
             final result = await Navigator.push<Location>(
               context,
-              MaterialPageRoute(builder: (_) => const LocationSearchPage()),
+              MaterialPageRoute(
+                builder: (_) => LocationSearchPage(
+                  forHome: true,
+                  initialCity: home?.displayCity,
+                ),
+              ),
             );
             if (result == null || !mounted) return;
-            await provider.setHomeLocation(HomeLocation(
+            final newHome = HomeLocation(
               id: 'home',
               name: result.name,
               address: result.address,
@@ -1494,23 +1501,45 @@ class _AiPlanPageState extends State<AiPlanPage> {
               longitude: result.longitude,
               city: result.city,
               district: result.district,
-            ));
-            if ((result.city?.isNotEmpty ?? false)) {
-              setState(() => _originController.text = result.city!);
+            );
+            await provider.setHomeLocation(newHome);
+            final newCity = newHome.displayCity;
+            if (newCity.isNotEmpty && mounted) {
+              setState(() => _originController.text = newCity);
             }
+            if (!mounted) return;
+            ScaffoldMessenger.of(this.context).showSnackBar(
+              SnackBar(content: Text('已设置家的位置：${newHome.displayLabel}')),
+            );
           },
           child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
             decoration: BoxDecoration(
-              color: OctopusColors.primarySoft,
+              color: hasHome ? const Color(0xFFEAF9F2) : OctopusColors.primarySoft,
               borderRadius: BorderRadius.circular(999),
             ),
-            child: const Row(
+            child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Icon(Icons.my_location_rounded, size: 12, color: OctopusColors.primaryInk),
-                SizedBox(width: 3),
-                Text('选家地址', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: OctopusColors.primaryInk)),
+                Icon(
+                  hasHome ? Icons.home_rounded : Icons.my_location_rounded,
+                  size: 13,
+                  color: hasHome ? const Color(0xFF1B8F5E) : OctopusColors.primaryInk,
+                ),
+                const SizedBox(width: 4),
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 140),
+                  child: Text(
+                    hasHome ? home.displayLabel : '设置家地址',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w700,
+                      color: hasHome ? const Color(0xFF1B8F5E) : OctopusColors.primaryInk,
+                    ),
+                  ),
+                ),
               ],
             ),
           ),
@@ -1750,17 +1779,45 @@ class _AiPlanPageState extends State<AiPlanPage> {
                             ),
                           ),
                           const SizedBox(width: 8),
-                          Text(
-                            '${day['date']} · ${locations.length}站',
-                            style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5, color: OctopusColors.ink),
+                          Expanded(
+                            child: Text(
+                              '${day['date']} · ${locations.length}站',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5, color: OctopusColors.ink),
+                            ),
+                          ),
+                          InkWell(
+                            borderRadius: BorderRadius.circular(999),
+                            onTap: () => _addStopInResultDay(day),
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFFEAF9F2),
+                                borderRadius: BorderRadius.circular(999),
+                              ),
+                              child: const Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(Icons.add_rounded, size: 14, color: Color(0xFF1B8F5E)),
+                                  Text(
+                                    '加点',
+                                    style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: Color(0xFF1B8F5E)),
+                                  ),
+                                ],
+                              ),
+                            ),
                           ),
                         ],
                       ),
-                      children: locations.map((l) {
-                        final loc = Map<String, dynamic>.from(l);
+                      children: List.generate(locations.length, (locIdx) {
+                        final loc = Map<String, dynamic>.from(locations[locIdx]);
                         final isMeal = loc['mealFor'] != null || loc['type'] == 'restaurant';
                         final isHotel = loc['type'] == 'hotel';
                         final isHub = loc['type'] == 'transport' || loc['hubKind'] != null;
+                        final isHome = loc['type'] == 'home';
+                        final isMirror = loc['boundaryRole'] == 'dayStart' || loc['boundaryRole'] == 'tripEnd';
+                        final canEditPoint = !isHub && !isHome && !isMirror;
                         final tr = loc['transport'] is Map ? Map<String, dynamic>.from(loc['transport'] as Map) : null;
                         final isIntercity = tr?['scope'] == 'intercity';
                         final stayNote = loc['stayNote']?.toString() ?? '';
@@ -1782,11 +1839,13 @@ class _AiPlanPageState extends State<AiPlanPage> {
                             child: Icon(
                               isHub
                                   ? Icons.flight_rounded
-                                  : isHotel
-                                      ? Icons.hotel_rounded
-                                      : isMeal
-                                          ? Icons.restaurant_rounded
-                                          : Icons.place_rounded,
+                                  : isHome
+                                      ? Icons.home_rounded
+                                      : isHotel
+                                          ? Icons.hotel_rounded
+                                          : isMeal
+                                              ? Icons.restaurant_rounded
+                                              : Icons.place_rounded,
                               size: 17,
                               color: isHub
                                   ? OctopusColors.cardRed
@@ -1799,15 +1858,34 @@ class _AiPlanPageState extends State<AiPlanPage> {
                           ),
                           title: Text(
                             '${loc['name'] ?? ''}${stayNote.isNotEmpty ? ' · $stayNote' : ''}',
-                            style: const TextStyle(fontSize: 15.5, fontWeight: FontWeight.w700, color: OctopusColors.ink),
+                            style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: OctopusColors.ink),
                           ),
                           subtitle: Text(
                             '${loc['arrivalTime'] ?? ''} – ${loc['leaveTime'] ?? ''}'
                             '${isIntercity && tr?['departureTime'] != null ? ' · 跨城 ${tr?['departureTime']}→${tr?['arrivalTime']}' : ''}',
-                            style: CraftTypography.tabular(fontSize: 13.5, fontWeight: FontWeight.w500, color: OctopusColors.sub),
+                            style: CraftTypography.tabular(fontSize: 12.5, fontWeight: FontWeight.w500, color: OctopusColors.sub),
                           ),
+                          trailing: canEditPoint
+                              ? Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    IconButton(
+                                      tooltip: '换地点',
+                                      visualDensity: VisualDensity.compact,
+                                      icon: const Icon(Icons.find_replace_rounded, size: 18, color: OctopusColors.primaryInk),
+                                      onPressed: () => _replaceStopInResultDay(day, locIdx),
+                                    ),
+                                    IconButton(
+                                      tooltip: '删除',
+                                      visualDensity: VisualDensity.compact,
+                                      icon: const Icon(Icons.close_rounded, size: 18, color: OctopusColors.sub),
+                                      onPressed: () => _removeStopInResultDay(day, locIdx),
+                                    ),
+                                  ],
+                                )
+                              : null,
                         );
-                      }).toList(),
+                      }),
                     ),
                   ),
                 );
@@ -1922,6 +2000,131 @@ class _AiPlanPageState extends State<AiPlanPage> {
           ),
         ),
       ],
+    );
+  }
+
+  String? _inferResultDayCity(Map<String, dynamic> day) {
+    final locs = (day['locations'] as List? ?? const []);
+    for (final raw in locs) {
+      if (raw is Map && raw['type'] != 'home' && raw['type'] != 'transport') {
+        final c = (raw['city'] ?? '').toString().trim();
+        if (c.isNotEmpty) return c;
+      }
+    }
+    final fallback = _cityController.text.trim();
+    return fallback.isNotEmpty ? fallback : null;
+  }
+
+  Map<String, dynamic> _locationToResultMap(Location loc) => {
+        'name': loc.name,
+        'address': loc.address,
+        'latitude': loc.latitude,
+        'longitude': loc.longitude,
+        'city': loc.city,
+        'district': loc.district,
+        'type': loc.type.name,
+        'hubKind': loc.hubKind,
+        'stayMinutes': loc.stayMinutes ?? 90,
+        'transportMinutes': 20,
+        'transport': {
+          'type': _tripMode == TripMode.pureDrive ? 'selfDrive' : 'transit',
+          'scope': 'intraCity',
+          'durationMinutes': 20,
+        },
+        'isAutoAdded': false,
+      };
+
+  Future<void> _addStopInResultDay(Map<String, dynamic> day) async {
+    final city = _inferResultDayCity(day);
+    final picked = await Navigator.push<Location>(
+      context,
+      MaterialPageRoute(builder: (_) => LocationSearchPage(initialCity: city, title: '添加到 Day ${day['dayNumber']}')),
+    );
+    if (picked == null || !mounted || _result == null) return;
+    final rawDays = ((_result!['trip'] as Map)['days'] as List);
+    final targetIdx = rawDays.indexWhere((d) => d is Map && d['dayNumber'] == day['dayNumber']);
+    if (targetIdx < 0) return;
+    final targetDay = rawDays[targetIdx] as Map;
+    final list = List<dynamic>.from(targetDay['locations'] as List? ?? const []);
+    // 插在当晚入住酒店或返程出发枢纽/回家终点之前
+    var insertAt = list.length;
+    for (var i = list.length - 1; i >= 0; i--) {
+      final m = list[i] is Map ? list[i] as Map : const {};
+      final isTailAnchor = m['boundaryRole'] == 'nightStay' ||
+          m['boundaryRole'] == 'tripEnd' ||
+          m['type'] == 'home' ||
+          m['type'] == 'hotel' ||
+          m['type'] == 'transport';
+      if (isTailAnchor) {
+        insertAt = i;
+      } else {
+        break;
+      }
+    }
+    list.insert(insertAt, _locationToResultMap(picked));
+    setState(() {
+      targetDay['locations'] = list;
+    });
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('已添加「${picked.name}」到 Day ${day['dayNumber']}')),
+    );
+  }
+
+  Future<void> _replaceStopInResultDay(Map<String, dynamic> day, int locIdx) async {
+    final city = _inferResultDayCity(day);
+    final picked = await Navigator.push<Location>(
+      context,
+      MaterialPageRoute(builder: (_) => LocationSearchPage(initialCity: city, title: '替换此地点')),
+    );
+    if (picked == null || !mounted || _result == null) return;
+    final rawDays = ((_result!['trip'] as Map)['days'] as List);
+    final targetIdx = rawDays.indexWhere((d) => d is Map && d['dayNumber'] == day['dayNumber']);
+    if (targetIdx < 0) return;
+    final targetDay = rawDays[targetIdx] as Map;
+    final list = List<dynamic>.from(targetDay['locations'] as List? ?? const []);
+    if (locIdx < 0 || locIdx >= list.length) return;
+    final oldMap = list[locIdx] is Map ? Map<String, dynamic>.from(list[locIdx] as Map) : <String, dynamic>{};
+    list[locIdx] = {
+      ..._locationToResultMap(picked),
+      if (oldMap['boundaryRole'] != null) 'boundaryRole': oldMap['boundaryRole'],
+      if (oldMap['arrivalTime'] != null) 'arrivalTime': oldMap['arrivalTime'],
+      if (oldMap['leaveTime'] != null) 'leaveTime': oldMap['leaveTime'],
+    };
+    setState(() {
+      targetDay['locations'] = list;
+    });
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('已替换为「${picked.name}」')),
+    );
+  }
+
+  void _removeStopInResultDay(Map<String, dynamic> day, int locIdx) {
+    if (_result == null) return;
+    final rawDays = ((_result!['trip'] as Map)['days'] as List);
+    final targetIdx = rawDays.indexWhere((d) => d is Map && d['dayNumber'] == day['dayNumber']);
+    if (targetIdx < 0) return;
+    final targetDay = rawDays[targetIdx] as Map;
+    final list = List<dynamic>.from(targetDay['locations'] as List? ?? const []);
+    if (locIdx < 0 || locIdx >= list.length) return;
+    final removed = list.removeAt(locIdx);
+    final removedName = removed is Map ? (removed['name'] ?? '').toString() : '';
+    setState(() {
+      targetDay['locations'] = list;
+    });
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('已移除「$removedName」'),
+        action: SnackBarAction(
+          label: '撤销',
+          onPressed: () {
+            if (!mounted) return;
+            setState(() {
+              list.insert(locIdx.clamp(0, list.length), removed);
+              targetDay['locations'] = list;
+            });
+          },
+        ),
+      ),
     );
   }
 

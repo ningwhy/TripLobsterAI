@@ -94,23 +94,23 @@ class _GooeyActionMenuState extends State<GooeyActionMenu> with SingleTickerProv
 
   @override
   Widget build(BuildContext context) {
-    const canvasSize = 188.0;
-    final anchor = Offset(canvasSize - widget.mainSize / 2 - 4, canvasSize - widget.mainSize / 2 - 4);
+    return AnimatedBuilder(
+      animation: _controller,
+      builder: (context, _) {
+        final rawT = _controller.value;
+        final isExp = _open || rawT > 0.01;
+        final curSize = isExp ? 188.0 : (widget.mainSize + 8.0);
+        final curAnchor = Offset(curSize - widget.mainSize / 2 - 4, curSize - widget.mainSize / 2 - 4);
+        final curved = CraftSprings.liquid.transform(rawT).clamp(0.0, 1.12);
+        final childOffsets = List<Offset>.generate(
+          widget.items.length,
+          (i) => _targetOffset(i, widget.items.length) * curved,
+        );
 
-    return SizedBox(
-      width: canvasSize,
-      height: canvasSize,
-      child: AnimatedBuilder(
-        animation: _controller,
-        builder: (context, _) {
-          final rawT = _controller.value;
-          final curved = CraftSprings.liquid.transform(rawT).clamp(0.0, 1.12);
-          final childOffsets = List<Offset>.generate(
-            widget.items.length,
-            (i) => _targetOffset(i, widget.items.length) * curved,
-          );
-
-          return Stack(
+        return SizedBox(
+          width: curSize,
+          height: curSize,
+          child: Stack(
             clipBehavior: Clip.none,
             children: [
               // 解析几何 Metaball 拉丝桥（当子圆离开主圆并在临界距离内时绘制双向收腰贝塞尔桥）
@@ -119,7 +119,7 @@ class _GooeyActionMenuState extends State<GooeyActionMenu> with SingleTickerProv
                   child: IgnorePointer(
                     child: CustomPaint(
                       painter: _GooeyBridgePainter(
-                        anchor: anchor,
+                        anchor: curAnchor,
                         mainRadius: widget.mainSize / 2,
                         childOffsets: childOffsets,
                         childRadius: widget.itemSize / 2,
@@ -130,17 +130,18 @@ class _GooeyActionMenuState extends State<GooeyActionMenu> with SingleTickerProv
                 ),
 
               // 子按钮
-              for (var i = 0; i < widget.items.length; i++)
-                _buildChildButton(
-                  item: widget.items[i],
-                  center: anchor + childOffsets[i],
-                  rawT: rawT,
-                ),
+              if (isExp)
+                for (var i = 0; i < widget.items.length; i++)
+                  _buildChildButton(
+                    item: widget.items[i],
+                    center: curAnchor + childOffsets[i],
+                    rawT: rawT,
+                  ),
 
               // 主悬浮按钮（+ 旋转 45° 变形为 ×）
               Positioned(
-                left: anchor.dx - widget.mainSize / 2,
-                top: anchor.dy - widget.mainSize / 2,
+                left: curAnchor.dx - widget.mainSize / 2,
+                top: curAnchor.dy - widget.mainSize / 2,
                 child: GestureDetector(
                   onTap: _toggle,
                   child: Container(
@@ -163,9 +164,9 @@ class _GooeyActionMenuState extends State<GooeyActionMenu> with SingleTickerProv
                 ),
               ),
             ],
-          );
-        },
-      ),
+          ),
+        );
+      },
     );
   }
 
@@ -382,6 +383,13 @@ class _ParticleDissolveState extends State<ParticleDissolve> with SingleTickerPr
     _completed = false;
     CraftSfx.play(CraftSoundCue.dissolve);
     _ctrl.forward(from: 0);
+    // 兜底守卫：若减弱动态效果/页面切换导致 AnimationStatus.completed 延迟，480ms 后仍保证提交删除
+    Future.delayed(widget.duration + const Duration(milliseconds: 60), () {
+      if (mounted && widget.dissolving && !_completed) {
+        _completed = true;
+        widget.onDissolved?.call();
+      }
+    });
   }
 
   @override

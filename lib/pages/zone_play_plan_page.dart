@@ -119,10 +119,25 @@ class _ZonePlayPlanPageState extends State<ZonePlayPlanPage> {
     }
   }
 
+  String? get _zoneCity {
+    for (final l in _day.locations) {
+      if (l.type != LocationType.home && l.type != LocationType.transport) {
+        final c = (l.city ?? '').trim();
+        if (c.isNotEmpty) return c;
+      }
+    }
+    return null;
+  }
+
   Future<void> _addSpotToZone(List<ItinerarySlot> zoneSlots) async {
     final result = await Navigator.push<Location>(
       context,
-      MaterialPageRoute(builder: (_) => const LocationSearchPage()),
+      MaterialPageRoute(
+        builder: (_) => LocationSearchPage(
+          initialCity: _zoneCity,
+          title: '添加到${widget.initialTitle}',
+        ),
+      ),
     );
     if (result == null || !mounted) return;
     final provider = context.read<TripProvider>();
@@ -195,6 +210,36 @@ class _ZonePlayPlanPageState extends State<ZonePlayPlanPage> {
     if (go == true) await _openExternal(url);
   }
 
+  Future<void> _replaceSpotInZone(Location loc) async {
+    final provider = context.read<TripProvider>();
+    final picked = await Navigator.push<Location>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => LocationSearchPage(
+          initialCity: loc.city ?? _zoneCity,
+          title: '更换「${loc.name}」',
+        ),
+      ),
+    );
+    if (picked == null || !mounted) return;
+    loc.name = picked.name;
+    loc.address = picked.address.contains(widget.initialTitle) || picked.name.contains(widget.zoneKey)
+        ? picked.address
+        : '${picked.address} · ${widget.initialTitle}';
+    loc.latitude = picked.latitude;
+    loc.longitude = picked.longitude;
+    loc.city = picked.city ?? loc.city;
+    loc.district = picked.district ?? loc.district;
+    loc.type = picked.type;
+    loc.clearOpenHoursFacts();
+    await provider.updateTrip(widget.trip);
+    if (!mounted) return;
+    setState(() => _scheduleMutated = true);
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('已更换为「${picked.name}」')),
+    );
+  }
+
   void _openSpotSheet(Location loc) {
     final provider = context.read<TripProvider>();
     showModalBottomSheet<void>(
@@ -215,6 +260,7 @@ class _ZonePlayPlanPageState extends State<ZonePlayPlanPage> {
         onMoveDay: () => _moveToOtherDay(loc),
         onRemove: () => _removeSpot(loc),
         onManualCost: () => _editManualCost(loc),
+        onReplace: () => _replaceSpotInZone(loc),
         onOpenDayGuide: () => Navigator.push(
           context,
           MaterialPageRoute(
@@ -314,12 +360,23 @@ class _ZonePlayPlanPageState extends State<ZonePlayPlanPage> {
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('已移除「${loc.name}」')));
   }
 
-  void _removeSpot(Location loc) {
+  Future<void> _removeSpot(Location loc) async {
     if (loc.fixed) {
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('「${loc.name}」是必去点，不能移除')));
-      return;
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('移除必去点？'),
+          content: Text('「${loc.name}」被标记为必去点，确定仍要移除吗？'),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
+            TextButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('确定移除')),
+          ],
+        ),
+      );
+      if (ok != true || !mounted) return;
+      loc.fixed = false;
     }
-    _manualRemove(loc);
+    await _manualRemove(loc);
   }
 
   Future<void> _moveToOtherDay(Location loc) async {

@@ -14,8 +14,9 @@ import 'transport_preference_page.dart';
 
 class TripCreatePage extends StatefulWidget {
   final Trip? trip; // 如果传入trip则为编辑模式
+  final int initialStep;
 
-  const TripCreatePage({super.key, this.trip});
+  const TripCreatePage({super.key, this.trip, this.initialStep = 0});
 
   @override
   State<TripCreatePage> createState() => _TripCreatePageState();
@@ -45,6 +46,7 @@ class _TripCreatePageState extends State<TripCreatePage> {
   @override
   void initState() {
     super.initState();
+    _step = widget.initialStep.clamp(0, kWizardStepCount - 1);
     if (_isEditing) {
       // 加载现有行程数据
       _nameController.text = widget.trip!.name;
@@ -236,8 +238,40 @@ class _TripCreatePageState extends State<TripCreatePage> {
       key: const Key('wizardPane2'),
       padding: const EdgeInsets.all(16),
       children: [
-        // Home Location
-        if (homeLocation != null) ...[
+        // Home Location（未设置时也展示引导卡，支持一键设置家地址）
+        if (homeLocation == null)
+          Container(
+            margin: const EdgeInsets.only(bottom: 12),
+            child: OutlinedButton.icon(
+              onPressed: () async {
+                final provider = context.read<TripProvider>();
+                final result = await Navigator.push<Location>(
+                  context,
+                  MaterialPageRoute(builder: (_) => const LocationSearchPage(forHome: true)),
+                );
+                if (result != null) {
+                  await provider.setHomeLocation(
+                    HomeLocation(
+                      id: 'home',
+                      name: result.name,
+                      address: result.address,
+                      latitude: result.latitude ?? 0,
+                      longitude: result.longitude ?? 0,
+                      city: result.city,
+                      district: result.district,
+                    ),
+                  );
+                }
+              },
+              icon: const Icon(Icons.home_outlined, size: 18),
+              label: const Text('设置我的家（一键从家出发）'),
+              style: OutlinedButton.styleFrom(
+                padding: const EdgeInsets.symmetric(vertical: 12),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+              ),
+            ),
+          )
+        else ...[
           Container(
             margin: const EdgeInsets.only(bottom: 8),
             decoration: BoxDecoration(
@@ -250,9 +284,9 @@ class _TripCreatePageState extends State<TripCreatePage> {
               type: MaterialType.transparency,
               child: ListTile(
               leading: const Icon(Icons.home, color: Colors.white),
-              title: const Text(
-                '我的家',
-                style: TextStyle(color: Colors.white, fontSize: 12),
+              title: Text(
+                '我的家 · ${homeLocation.displayLabel}',
+                style: const TextStyle(color: Colors.white, fontSize: 12.5, fontWeight: FontWeight.w700),
               ),
               subtitle: Text(
                 homeLocation.address,
@@ -262,12 +296,15 @@ class _TripCreatePageState extends State<TripCreatePage> {
               ),
               trailing: const Icon(Icons.edit, color: Colors.white70, size: 18),
               onTap: () async {
-                // 【async gap】`TripProvider` 在 `await`（地点搜索页）之前捕获：
-                // 搜索页停留期间本页面可能被 pop，届时的 `context` 已失效。
                 final provider = context.read<TripProvider>();
                 final result = await Navigator.push<Location>(
                   context,
-                  MaterialPageRoute(builder: (_) => const LocationSearchPage()),
+                  MaterialPageRoute(
+                    builder: (_) => LocationSearchPage(
+                      forHome: true,
+                      initialCity: homeLocation.displayCity,
+                    ),
+                  ),
                 );
                 if (result != null) {
                   final newHome = HomeLocation(
@@ -948,6 +985,31 @@ class _TripCreatePageState extends State<TripCreatePage> {
           ),
         ListTile(
           contentPadding: EdgeInsets.zero,
+          onTap: () async {
+            final picked = await Navigator.push<Location>(
+              context,
+              MaterialPageRoute(
+                builder: (_) => LocationSearchPage(
+                  initialCity: location.city,
+                  forHome: location.type == LocationType.home,
+                  title: '替换「${location.name}」',
+                ),
+              ),
+            );
+            if (picked == null || !mounted) return;
+            setState(() {
+              location.name = picked.name;
+              location.address = picked.address;
+              location.latitude = picked.latitude;
+              location.longitude = picked.longitude;
+              location.city = picked.city ?? location.city;
+              location.district = picked.district ?? location.district;
+              if (location.type != LocationType.home) {
+                location.type = picked.type;
+              }
+              location.clearOpenHoursFacts();
+            });
+          },
           leading: Container(
             width: 40,
             height: 40,

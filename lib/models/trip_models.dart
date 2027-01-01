@@ -838,6 +838,33 @@ class HomeLocation {
     this.district,
   }) : id = id ?? const Uuid().v4();
 
+  /// 标准化城市显示名：优先取 city，历史旧数据 city 为空时从 address/name 提取，绝不显示「未设置」
+  String get displayCity {
+    String clean(String s) {
+      var t = s.trim();
+      if (t.endsWith('特别行政区')) return t.substring(0, t.length - 5);
+      if (t.endsWith('市') && t.length > 2) return t.substring(0, t.length - 1);
+      return t;
+    }
+
+    final c = (city ?? '').trim();
+    if (c.isNotEmpty) return clean(c);
+    final match = RegExp(r'([\u4e00-\u9fa5]{2,8}?)(?:市|特别行政区|自治州|地区)')
+        .firstMatch('$address $name');
+    if (match != null) return clean(match.group(1) ?? '');
+    return name.trim();
+  }
+
+  /// 家的完整展示标签（如：北京 · 望京SOHO）
+  String get displayLabel {
+    final c = displayCity;
+    final n = name.trim();
+    if (c.isEmpty) return n;
+    if (n.isEmpty || n == c) return c;
+    if (n.contains(c)) return n;
+    return '$c · $n';
+  }
+
   Map<String, dynamic> toJson() => {
     'id': id,
     'name': name,

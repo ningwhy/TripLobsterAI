@@ -246,7 +246,7 @@ class _HomePageState extends State<HomePage> {
             final trips = provider.trips;
             final featuredTrip = provider.currentTrip ?? (trips.isNotEmpty ? trips.first : null);
             final home = provider.homeLocation;
-            final city = (home?.city?.isNotEmpty ?? false) ? home!.city! : '定位出发城';
+            final city = (home != null && home.displayCity.isNotEmpty) ? home.displayCity : '定位出发城';
 
             return CustomScrollView(
               controller: _homeScrollCtrl,
@@ -1189,8 +1189,9 @@ class _HomePageState extends State<HomePage> {
     return Consumer<TripProvider>(
       builder: (context, provider, _) {
         final fpStats = FootprintAggregator.summarize(provider.trips, provider.footprints);
-        final homeCity = (provider.homeLocation?.city?.isNotEmpty ?? false)
-            ? provider.homeLocation!.city!
+        final home = provider.homeLocation;
+        final homeCity = (home != null && home.displayLabel.isNotEmpty)
+            ? home.displayLabel
             : '未设置';
 
         return Container(
@@ -1550,24 +1551,32 @@ class _HomePageState extends State<HomePage> {
   }
 
   void _editHomeLocation(BuildContext context) async {
+    final provider = context.read<TripProvider>();
+    final curHome = provider.homeLocation;
     final result = await Navigator.push<Location>(
       context,
-      MaterialPageRoute(builder: (_) => const LocationSearchPage()),
+      MaterialPageRoute(
+        builder: (_) => LocationSearchPage(
+          forHome: true,
+          initialCity: curHome?.displayCity,
+        ),
+      ),
     );
     if (result != null && context.mounted) {
-      await context.read<TripProvider>().setHomeLocation(
-            HomeLocation(
-              id: 'home',
-              name: result.name,
-              address: result.address,
-              latitude: result.latitude ?? 0,
-              longitude: result.longitude ?? 0,
-              city: result.city,
-              district: result.district,
-            ),
-          );
+      final newHome = HomeLocation(
+        id: 'home',
+        name: result.name,
+        address: result.address,
+        latitude: result.latitude ?? 0,
+        longitude: result.longitude ?? 0,
+        city: result.city,
+        district: result.district,
+      );
+      await provider.setHomeLocation(newHome);
       if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('已设置常驻出发城：${result.name}')));
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('已设置家的位置：${newHome.displayLabel}')),
+        );
       }
     }
   }

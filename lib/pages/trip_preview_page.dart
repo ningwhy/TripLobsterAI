@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show ScrollCacheExtent;
@@ -411,7 +412,7 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
             icon: Icons.add_location_alt_rounded,
             label: '加站点',
             color: PreviewColors.teal,
-            onTap: _addLocationToDay,
+            onTap: () => _addLocationToDay(dayIndex: _activeDayIndex),
           ),
         ],
       ),
@@ -531,31 +532,65 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
             : null,
         concise: true,
       );
+      final canSwipeDelete = !loc.isBoundaryMirror && !loc.isAutoAdded && loc.type != LocationType.transport;
+      final timelineRowWidget = TimelineRow(
+        // ⛔ 不用 `% 1440` 后再显示：跨午夜时 1470 分钟要显示"次日 00:30"，
+        //    绕回成 00:30 会让用户以为当天凌晨就结束了（CH-04 的意义正在于此）。
+        timeText: _clockText(
+          (isLive || isMemory) && pointView?.actualArrive != null
+              ? pointView!.actualArrive
+              : (isLive && pointView?.effectiveArrive != null
+                  ? pointView!.effectiveArrive
+                  : s.arrival),
+        ),
+        dotColor: TimelineRow.dotColorOf(loc, isTripStart: isTripStartDay && ei == 0),
+        child: isActiveLiveStop
+            ? BorderBeamCard(
+                borderRadius: 12,
+                strokeWidth: 1.6,
+                primaryColor: OctopusColors.primary,
+                secondaryColor: CraftPalette.beamSecondary,
+                child: cardWidget,
+              )
+            : cardWidget,
+      );
       rows.add(
         ParticleDissolve(
+          key: ValueKey('dissolve_${loc.id}'),
           dissolving: _dissolvingLocationId == loc.id,
           onDissolved: () => _commitRemoveLocation(loc),
-          child: TimelineRow(
-            // ⛔ 不用 `% 1440` 后再显示：跨午夜时 1470 分钟要显示"次日 00:30"，
-            //    绕回成 00:30 会让用户以为当天凌晨就结束了（CH-04 的意义正在于此）。
-            timeText: _clockText(
-              (isLive || isMemory) && pointView?.actualArrive != null
-                  ? pointView!.actualArrive
-                  : (isLive && pointView?.effectiveArrive != null
-                      ? pointView!.effectiveArrive
-                      : s.arrival),
-            ),
-            dotColor: TimelineRow.dotColorOf(loc, isTripStart: isTripStartDay && ei == 0),
-            child: isActiveLiveStop
-                ? BorderBeamCard(
-                    borderRadius: 12,
-                    strokeWidth: 1.6,
-                    primaryColor: OctopusColors.primary,
-                    secondaryColor: CraftPalette.beamSecondary,
-                    child: cardWidget,
-                  )
-                : cardWidget,
-          ),
+          child: canSwipeDelete
+              ? Dismissible(
+                  key: ValueKey('dismiss_${loc.id}'),
+                  direction: DismissDirection.endToStart,
+                  confirmDismiss: (_) async {
+                    if (loc.fixed) {
+                      final ok = await _confirmRemoveFixed(loc);
+                      if (!ok) return false;
+                    }
+                    await _commitRemoveLocation(loc);
+                    return false; // 由 _commitRemoveLocation 驱动受控更新与撤销
+                  },
+                  background: Container(
+                    margin: const EdgeInsets.fromLTRB(56, 0, 12, 0),
+                    padding: const EdgeInsets.symmetric(horizontal: 18),
+                    alignment: Alignment.centerRight,
+                    decoration: BoxDecoration(
+                      color: CraftPalette.danger,
+                      borderRadius: BorderRadius.circular(16),
+                    ),
+                    child: const Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(Icons.delete_outline_rounded, color: Colors.white, size: 19),
+                        SizedBox(width: 4),
+                        Text('删除', style: TextStyle(color: Colors.white, fontSize: 13.5, fontWeight: FontWeight.w800)),
+                      ],
+                    ),
+                  ),
+                  child: timelineRowWidget,
+                )
+              : timelineRowWidget,
         ),
       );
       rows.add(const SizedBox(height: 7));
@@ -593,6 +628,7 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
           weather: _weather.peek(day),
           weatherLoading: _weather.isPending(day),
           onTuneSpring: () => _openSpringSheet(index),
+          onAddSpot: () => _addLocationToDay(dayIndex: index),
         ),
         // 日级摘要内联在此（不新增组件、不新增页面）：
         // 阻塞摘要 → 提醒计数 → CH-09 灰字；完全无问题时**零高度**。
@@ -787,7 +823,7 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
           const Text('这一天还没有安排', style: TextStyle(fontSize: 13, color: PreviewColors.sub)),
           const SizedBox(height: 10),
           TextButton.icon(
-            onPressed: _addLocationToDay,
+            onPressed: () => _addLocationToDay(dayIndex: _activeDayIndex),
             icon: const Icon(Icons.add, size: 16),
             label: const Text('添加地点'),
             style: TextButton.styleFrom(foregroundColor: PreviewColors.green2),
@@ -830,7 +866,7 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
     provider.setCurrentTrip(widget.trip);
     await Navigator.push(
       context,
-      MaterialPageRoute(builder: (_) => TripCreatePage(trip: widget.trip)),
+      MaterialPageRoute(builder: (_) => TripCreatePage(trip: widget.trip, initialStep: 2)),
     );
     if (!mounted) return;
     setState(_anchor.markDirty);
@@ -843,41 +879,244 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
     ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('行程已保存')));
   }
 
-  Future<void> _addLocationToDay() async {
+  String? _inferCityForDay(TripDay day) {
+    for (final l in day.locations) {
+      if (l.type != LocationType.home && l.type != LocationType.transport) {
+        final c = (l.city ?? '').trim();
+        if (c.isNotEmpty) return c;
+      }
+    }
+    for (final l in widget.trip.allLocations) {
+      if (l.type != LocationType.home && l.type != LocationType.transport) {
+        final c = (l.city ?? '').trim();
+        if (c.isNotEmpty) return c;
+      }
+    }
+    return null;
+  }
+
+  static double _approxKm(Location a, Location b) {
+    final lat1 = a.latitude;
+    final lon1 = a.longitude;
+    final lat2 = b.latitude;
+    final lon2 = b.longitude;
+    if (lat1 == null || lon1 == null || lat2 == null || lon2 == null) return 4.0;
+    const r = 6371.0;
+    final dLat = (lat2 - lat1) * math.pi / 180;
+    final dLon = (lon2 - lon1) * math.pi / 180;
+    final s = math.sin(dLat / 2) * math.sin(dLat / 2) +
+        math.cos(lat1 * math.pi / 180) *
+            math.cos(lat2 * math.pi / 180) *
+            math.sin(dLon / 2) *
+            math.sin(dLon / 2);
+    return r * 2 * math.atan2(math.sqrt(s), math.sqrt(1 - s));
+  }
+
+  Transport _makeEstimatedIntraEdge(Location? prev, Location target) {
+    final km = prev != null ? _approxKm(prev, target) : 4.0;
+    final isDrive = widget.trip.tripMode != TripMode.pureTransit;
+    if (km < 1.1 && !isDrive) {
+      final mins = (km * 13).round().clamp(4, 25);
+      return Transport(
+        type: TransportType.walk,
+        scope: TransportScope.intraCity,
+        durationMinutes: mins,
+        distance: (km * 1000).roundToDouble(),
+        routeSummary: '步行约 ${(km * 1000).round()}米',
+      );
+    }
+    final type = isDrive ? TransportType.selfDrive : TransportType.subway;
+    final mins = isDrive
+        ? ((km / 34) * 60 + 6).round().clamp(8, 120)
+        : ((km / 24) * 60 + 12).round().clamp(10, 120);
+    return Transport(
+      type: type,
+      scope: TransportScope.intraCity,
+      durationMinutes: mins,
+      distance: (km * 1000).roundToDouble(),
+      routeSummary: '${isDrive ? "驾车" : "公共交通"}约 ${km.toStringAsFixed(1)}km',
+    );
+  }
+
+  void _cascadeLocalDayTimings(TripDay day, {int fromIndex = 0}) {
+    final locs = day.locations;
+    if (locs.isEmpty) return;
+    var startIdx = fromIndex.clamp(0, locs.length - 1);
+    int? curLeave;
+    if (startIdx == 0) {
+      final first = locs.first;
+      final baseArr = parseClockMinutes(first.arrivalTime) ?? 540;
+      first.arrivalTime ??= ElementTimelineEngine.formatHHmm(baseArr);
+      final stay = first.isBoundaryMirror ? 0 : (first.stayMinutes ?? 60);
+      first.leaveTime = ElementTimelineEngine.formatHHmm(baseArr + stay);
+      curLeave = baseArr + stay;
+      startIdx = 1;
+    } else {
+      curLeave = parseClockMinutes(locs[startIdx - 1].leaveTime) ??
+          parseClockMinutes(locs[startIdx - 1].arrivalTime) ??
+          540;
+    }
+
+    for (var m = startIdx; m < locs.length; m++) {
+      final cur = locs[m];
+      if (cur.transport?.scope == TransportScope.intercity && cur.transport?.isFixed == true) {
+        final fixedDep = parseClockMinutes(cur.transport?.departureTime);
+        if (fixedDep != null && m > 0 && locs[m - 1].type == LocationType.transport) {
+          locs[m - 1].leaveTime = cur.transport!.departureTime;
+        }
+        final fixedArr = parseClockMinutes(cur.transport?.arrivalTime);
+        if (fixedArr != null) {
+          cur.arrivalTime = cur.transport!.arrivalTime;
+          final stay = cur.stayMinutes ?? 45;
+          cur.leaveTime = ElementTimelineEngine.formatHHmm(fixedArr + stay);
+          curLeave = fixedArr + stay;
+        }
+        continue;
+      }
+      cur.transport ??= _makeEstimatedIntraEdge(locs[m - 1], cur);
+      final edgeDur = cur.transport?.durationMinutes ?? cur.transportMinutes ?? 20;
+      cur.transportMinutes = edgeDur;
+      cur.transport!.departureTime = ElementTimelineEngine.formatHHmm(curLeave!);
+      final curArr = curLeave + edgeDur;
+      cur.transport!.arrivalTime = ElementTimelineEngine.formatHHmm(curArr);
+      cur.arrivalTime = ElementTimelineEngine.formatHHmm(curArr);
+      final stay = cur.isBoundaryMirror ? 0 : (cur.stayMinutes ?? 60);
+      cur.leaveTime = ElementTimelineEngine.formatHHmm(curArr + stay);
+      curLeave = curArr + stay;
+    }
+  }
+
+  /// 计算当天新站点的最佳插入下标：排在当晚 nightStay 酒店、返程出发枢纽或回家终点之前
+  int _bestInsertIndexForDay(TripDay day) {
+    final locs = day.locations;
+    var insertAt = locs.length;
+    for (var k = locs.length - 1; k >= 0; k--) {
+      final l = locs[k];
+      final isReturnHub = k > 0 &&
+          (l.type == LocationType.transport ||
+              l.isTripEndAnchor ||
+              (l.type == LocationType.hotel && !l.isDayStartAnchor));
+      if (isReturnHub) {
+        insertAt = k;
+      } else {
+        break;
+      }
+    }
+    if (locs.isNotEmpty && insertAt == 0 && (locs.first.isDayStartAnchor || locs.first.type == LocationType.home)) {
+      insertAt = 1;
+    }
+    return insertAt;
+  }
+
+  Future<void> _addLocationToDay({int? dayIndex}) async {
+    final days = _days;
+    final i = (dayIndex ?? _activeDayIndex).clamp(0, days.length - 1);
+    final day = days[i];
+    final dayCity = _inferCityForDay(day);
+    final provider = context.read<TripProvider>();
+
     final result = await Navigator.push<Location>(
       context,
-      MaterialPageRoute(builder: (_) => const LocationSearchPage()),
+      MaterialPageRoute(
+        builder: (_) => LocationSearchPage(
+          initialCity: dayCity,
+          title: '添加到第 ${day.dayNumber} 天',
+        ),
+      ),
     );
     if (result == null || !mounted) return;
-    final days = _days;
-    final i = _activeDayIndex;
-    if (i >= days.length) return;
-    final day = days[i];
-    final locations = List<Location>.from(day.locations)..add(result);
-    days[i] = TripDay(id: day.id, date: day.date, dayNumber: day.dayNumber, locations: locations);
-    _persistDays(days); // FX-04：编辑即写回校正日期
-    await context.read<TripProvider>().updateTrip(widget.trip);
+
+    final updatedDays = _days;
+    if (i >= updatedDays.length) return;
+    final targetDay = updatedDays[i];
+    final locations = List<Location>.from(targetDay.locations);
+
+    final nightHotelIdx = locations.lastIndexWhere((l) => l.type == LocationType.hotel && !l.isDayStartAnchor);
+    if (result.type == LocationType.hotel && nightHotelIdx >= 0 && i < updatedDays.length - 1) {
+      final replaceNight = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('添加酒店方式', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800)),
+          content: Text('要将第 ${targetDay.dayNumber} 晚住宿替换为「${result.name}」，还是作为普通停留点加入？'),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('作为停留点')),
+            ElevatedButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              style: ElevatedButton.styleFrom(backgroundColor: OctopusColors.primary, foregroundColor: Colors.white),
+              child: const Text('替换当晚酒店'),
+            ),
+          ],
+        ),
+      );
+      if (!mounted) return;
+      if (replaceNight == true) {
+        await _switchHotel(locations[nightHotelIdx], {
+          'name': result.name,
+          'address': result.address,
+          'latitude': result.latitude,
+          'longitude': result.longitude,
+          'cost': result.cost,
+        });
+        return;
+      }
+    }
+
+    final insertAt = _bestInsertIndexForDay(targetDay);
+    result.stayMinutes ??= result.type == LocationType.hotel ? 600 : 90;
+    if (insertAt > 0) {
+      result.transport = _makeEstimatedIntraEdge(locations[insertAt - 1], result);
+      result.transportMinutes = result.transport?.durationMinutes;
+    }
+    locations.insert(insertAt, result);
+    final nextDayObj = TripDay(
+      id: targetDay.id,
+      date: targetDay.date,
+      dayNumber: targetDay.dayNumber,
+      locations: locations,
+    );
+    _cascadeLocalDayTimings(nextDayObj, fromIndex: insertAt > 0 ? insertAt : 0);
+    updatedDays[i] = nextDayObj;
+    _persistDays(updatedDays);
+    await provider.updateTrip(widget.trip);
     if (!mounted) return;
     setState(() {
+      _activeDayIndex = i;
       _needsRecalc = true;
       _anchor.markDirty();
     });
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
-        content: Text('已添加「${result.name}」到第${day.dayNumber}天'),
-        action: SnackBarAction(label: '重算时刻', onPressed: _recalcSchedule),
+        content: Text('已添加「${result.name}」到第 ${targetDay.dayNumber} 天'),
+        action: SnackBarAction(label: '高德重算', onPressed: _recalcSchedule),
       ),
     );
   }
 
-  void _removeLocation(Location loc) {
+  Future<bool> _confirmRemoveFixed(Location loc) async {
+    CraftSfx.play(CraftSoundCue.warning);
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('移除必去点？', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800)),
+        content: Text('「${loc.name}」当前被标记为必去点，确定仍要从行程中移除吗？'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            style: TextButton.styleFrom(foregroundColor: CraftPalette.danger),
+            child: const Text('确定移除'),
+          ),
+        ],
+      ),
+    );
+    if (ok == true) loc.fixed = false;
+    return ok == true;
+  }
+
+  Future<void> _removeLocation(Location loc) async {
     if (loc.fixed) {
-      // 【裁 4】必去点保护由客户端维护
-      CraftSfx.play(CraftSoundCue.warning);
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('「${loc.name}」是必去点，不能移除')),
-      );
-      return;
+      final ok = await _confirmRemoveFixed(loc);
+      if (!ok || !mounted) return;
     }
     if (_dissolvingLocationId != null) return;
     setState(() => _dissolvingLocationId = loc.id);
@@ -894,7 +1133,33 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
         removedDayIdx = di;
         removedPos = idx;
         list.removeAt(idx);
-        days[di] = TripDay(id: days[di].id, date: days[di].date, dayNumber: days[di].dayNumber, locations: list);
+        if (list.isNotEmpty && idx == 0) {
+          list.first.transport = null;
+          list.first.transportMinutes = null;
+        }
+        final updatedDay = TripDay(id: days[di].id, date: days[di].date, dayNumber: days[di].dayNumber, locations: list);
+        if (list.isNotEmpty) {
+          _cascadeLocalDayTimings(updatedDay, fromIndex: idx.clamp(0, list.length - 1));
+        }
+        days[di] = updatedDay;
+        if (loc.type == LocationType.hotel &&
+            !loc.isDayStartAnchor &&
+            di + 1 < days.length &&
+            days[di + 1].locations.isNotEmpty &&
+            days[di + 1].locations.first.isDayStartAnchor &&
+            days[di + 1].locations.first.name == loc.name) {
+          final nextList = List<Location>.from(days[di + 1].locations)..removeAt(0);
+          if (nextList.isNotEmpty) {
+            nextList.first.transport = null;
+            nextList.first.transportMinutes = null;
+          }
+          days[di + 1] = TripDay(
+            id: days[di + 1].id,
+            date: days[di + 1].date,
+            dayNumber: days[di + 1].dayNumber,
+            locations: nextList,
+          );
+        }
         break;
       }
     }
@@ -922,12 +1187,14 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
               final list = List<Location>.from(restoreDays[removedDayIdx].locations);
               final insertAt = removedPos!.clamp(0, list.length);
               list.insert(insertAt, loc);
-              restoreDays[removedDayIdx] = TripDay(
+              final restoredDay = TripDay(
                 id: restoreDays[removedDayIdx].id,
                 date: restoreDays[removedDayIdx].date,
                 dayNumber: restoreDays[removedDayIdx].dayNumber,
                 locations: list,
               );
+              _cascadeLocalDayTimings(restoredDay, fromIndex: insertAt);
+              restoreDays[removedDayIdx] = restoredDay;
               _persistDays(restoreDays);
               await provider.updateTrip(widget.trip);
               if (mounted) setState(_anchor.markDirty);
@@ -935,6 +1202,195 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
           },
         ),
       ),
+    );
+  }
+
+  Future<void> _replaceLocation(Location loc) async {
+    final days = _days;
+    var dayIdx = -1;
+    var posIdx = -1;
+    for (var di = 0; di < days.length; di++) {
+      final idx = days[di].locations.indexWhere((l) => l.id == loc.id);
+      if (idx >= 0) {
+        dayIdx = di;
+        posIdx = idx;
+        break;
+      }
+    }
+    if (dayIdx < 0) return;
+    final provider = context.read<TripProvider>();
+    final city = (loc.city ?? '').trim().isNotEmpty ? loc.city : _inferCityForDay(days[dayIdx]);
+    final isHotel = loc.type == LocationType.hotel && !loc.isDayStartAnchor;
+
+    final picked = await Navigator.push<Location>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => LocationSearchPage(
+          initialCity: city,
+          title: isHotel ? '更换当晚酒店' : '更换「${loc.name}」',
+          initialKeyword: isHotel ? '${city ?? ""}酒店' : null,
+        ),
+      ),
+    );
+    if (picked == null || !mounted) return;
+
+    if (isHotel) {
+      await _switchHotel(loc, {
+        'name': picked.name,
+        'address': picked.address,
+        'latitude': picked.latitude,
+        'longitude': picked.longitude,
+        'cost': picked.cost,
+      });
+      return;
+    }
+
+    loc.name = picked.name;
+    loc.address = picked.address;
+    loc.latitude = picked.latitude;
+    loc.longitude = picked.longitude;
+    loc.city = picked.city ?? loc.city;
+    loc.district = picked.district ?? loc.district;
+    loc.type = picked.type;
+    loc.stayMinutes = picked.stayMinutes ?? loc.stayMinutes;
+    loc.clearOpenHoursFacts();
+
+    final curDays = _days;
+    if (dayIdx < curDays.length && posIdx > 0 && posIdx < curDays[dayIdx].locations.length) {
+      loc.transport = _makeEstimatedIntraEdge(curDays[dayIdx].locations[posIdx - 1], loc);
+      loc.transportMinutes = loc.transport?.durationMinutes;
+      _cascadeLocalDayTimings(curDays[dayIdx], fromIndex: posIdx);
+    }
+    _persistDays(curDays);
+    await provider.updateTrip(widget.trip);
+    if (!mounted) return;
+    setState(() {
+      _needsRecalc = true;
+      _anchor.markDirty();
+    });
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('已更换为「${picked.name}」'),
+        action: SnackBarAction(label: '高德重算', onPressed: _recalcSchedule),
+      ),
+    );
+  }
+
+  Future<void> _renameLocation(Location loc) async {
+    final provider = context.read<TripProvider>();
+    final ctrl = TextEditingController(text: loc.name);
+    final nextName = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('修改地点名称', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800)),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          decoration: const InputDecoration(hintText: '输入新名称', border: OutlineInputBorder()),
+          onSubmitted: (v) => Navigator.pop(ctx, v),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(ctx, ctrl.text),
+            style: ElevatedButton.styleFrom(backgroundColor: OctopusColors.primary, foregroundColor: Colors.white),
+            child: const Text('保存'),
+          ),
+        ],
+      ),
+    );
+    ctrl.dispose();
+    if (nextName == null || nextName.trim().isEmpty || !mounted) return;
+    loc.name = nextName.trim();
+    _persistDays(_days);
+    await provider.updateTrip(widget.trip);
+    if (mounted) setState(_anchor.markDirty);
+  }
+
+  Future<void> _reorderWithinDay(Location loc, int delta) async {
+    final days = _days;
+    for (var di = 0; di < days.length; di++) {
+      final list = List<Location>.from(days[di].locations);
+      final idx = list.indexWhere((l) => l.id == loc.id);
+      if (idx < 0) continue;
+      final targetIdx = idx + delta;
+      if (targetIdx < 0 || targetIdx >= list.length) return;
+      final other = list[targetIdx];
+      if (other.isBoundaryMirror ||
+          other.type == LocationType.home ||
+          other.type == LocationType.transport ||
+          (other.type == LocationType.hotel && !other.isDayStartAnchor)) {
+        return;
+      }
+      list.removeAt(idx);
+      list.insert(targetIdx, loc);
+      final updatedDay = TripDay(
+        id: days[di].id,
+        date: days[di].date,
+        dayNumber: days[di].dayNumber,
+        locations: list,
+      );
+      _cascadeLocalDayTimings(updatedDay, fromIndex: math.min(idx, targetIdx));
+      days[di] = updatedDay;
+      _persistDays(days);
+      await context.read<TripProvider>().updateTrip(widget.trip);
+      if (!mounted) return;
+      setState(() {
+        _needsRecalc = true;
+        _anchor.markDirty();
+      });
+      return;
+    }
+  }
+
+  Future<void> _editHomeForTrip(Location homeNode) async {
+    final provider = context.read<TripProvider>();
+    final curHome = provider.homeLocation;
+    final picked = await Navigator.push<Location>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => LocationSearchPage(
+          forHome: true,
+          initialCity: curHome?.displayCity ?? homeNode.city,
+        ),
+      ),
+    );
+    if (picked == null || !mounted) return;
+    final newHome = HomeLocation(
+      id: 'home',
+      name: picked.name,
+      address: picked.address,
+      latitude: picked.latitude,
+      longitude: picked.longitude,
+      city: picked.city,
+      district: picked.district,
+    );
+    await provider.setHomeLocation(newHome);
+    widget.trip.homeLocation = newHome;
+
+    final days = _days;
+    for (final d in days) {
+      for (final l in d.locations) {
+        if (l.type == LocationType.home) {
+          l.name = newHome.name;
+          l.address = newHome.address;
+          l.latitude = newHome.latitude;
+          l.longitude = newHome.longitude;
+          l.city = newHome.displayCity;
+          l.district = newHome.district;
+        }
+      }
+    }
+    _persistDays(days);
+    await provider.updateTrip(widget.trip);
+    if (!mounted) return;
+    setState(() {
+      _needsRecalc = true;
+      _anchor.markDirty();
+    });
+    await _recalcSchedule(
+      successPrefix: '已更新家的地址为「${newHome.displayLabel}」并重算往返接驳时刻',
+      fallbackMessage: '已更新家的地址为「${newHome.displayLabel}」',
     );
   }
 
@@ -1435,6 +1891,35 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
       }
     }
 
+    bool canMoveUp = false;
+    bool canMoveDown = false;
+    final isNormalMovable = !loc.isBoundaryMirror &&
+        loc.type != LocationType.home &&
+        loc.type != LocationType.transport &&
+        !(loc.type == LocationType.hotel && !loc.isDayStartAnchor);
+    if (isNormalMovable) {
+      for (final d in _days) {
+        final idx = d.locations.indexWhere((l) => l.id == loc.id);
+        if (idx >= 0) {
+          bool movableNeighbor(int k) {
+            if (k < 0 || k >= d.locations.length) return false;
+            final o = d.locations[k];
+            return !o.isBoundaryMirror &&
+                o.type != LocationType.home &&
+                o.type != LocationType.transport &&
+                !(o.type == LocationType.hotel && !o.isDayStartAnchor);
+          }
+
+          canMoveUp = movableNeighbor(idx - 1);
+          canMoveDown = movableNeighbor(idx + 1);
+          break;
+        }
+      }
+    }
+    final canReplace = !loc.isBoundaryMirror &&
+        loc.type != LocationType.home &&
+        loc.type != LocationType.transport;
+
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -1458,6 +1943,11 @@ class _TripPreviewPageState extends State<TripPreviewPage> {
         onSwitchHotel: hasHotelCandidates ? () => _showHotelSwitch(loc) : null,
         onOpenDayGuide: _openLocalGuide,
         onOpenPhotos: () => _openPhotoAlbum(initialLocationId: loc.id),
+        onReplace: canReplace ? () => _replaceLocation(loc) : null,
+        onRename: !loc.isBoundaryMirror ? () => _renameLocation(loc) : null,
+        onMoveUp: canMoveUp ? () => _reorderWithinDay(loc, -1) : null,
+        onMoveDown: canMoveDown ? () => _reorderWithinDay(loc, 1) : null,
+        onEditHome: loc.type == LocationType.home ? () => _editHomeForTrip(loc) : null,
         linkedTransportLabel: linkedTransportLabel,
         onEditLinkedTransport:
             linkedEdgeTarget != null ? () => _editTransportEdge(linkedEdgeTarget!) : null,

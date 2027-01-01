@@ -15,6 +15,7 @@ class DayGroupHeader extends StatelessWidget {
   final DayWeather? weather;
   final bool weatherLoading;
   final VoidCallback? onTuneSpring;
+  final VoidCallback? onAddSpot;
 
   const DayGroupHeader({
     super.key,
@@ -22,6 +23,7 @@ class DayGroupHeader extends StatelessWidget {
     this.weather,
     this.weatherLoading = false,
     this.onTuneSpring,
+    this.onAddSpot,
   });
 
   static const _weekdays = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
@@ -70,6 +72,35 @@ class DayGroupHeader extends StatelessWidget {
                         fontSize: 12,
                         fontWeight: FontWeight.w700,
                         color: OctopusColors.primaryInk,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+          if (onAddSpot != null) ...[
+            const SizedBox(width: 6),
+            GestureDetector(
+              key: ValueKey('day_add_spot_${day.dayNumber}'),
+              onTap: onAddSpot,
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFEAF9F2),
+                  borderRadius: BorderRadius.circular(999),
+                ),
+                child: const Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.add_rounded, size: 14, color: Color(0xFF1B8F5E)),
+                    SizedBox(width: 1),
+                    Text(
+                      '加点',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                        color: Color(0xFF1B8F5E),
                       ),
                     ),
                   ],
